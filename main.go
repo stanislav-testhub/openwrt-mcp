@@ -237,6 +237,10 @@ func main() {
 			if hit := p.shellEquivalent(); len(hit) > 0 {
 				fmt.Printf("  shell-equivalent: %s (a root shell)\n", describeShellEquivalent(hit))
 			}
+			if len(p.ApproveTools)+len(p.ApproveScopes) > 0 {
+				fmt.Printf("  approve: tools %s; scopes %s (each call waits for a yes: `openwrt-mcp approve <id>`, LuCI or chat)\n",
+					orDash(p.ApproveTools), orDash(p.ApproveScopes))
+			}
 		}
 
 	case "mfa":
@@ -525,4 +529,12 @@ func must(err error) {
 
 func die(format string, a ...any) {
 	log.Fatalf("openwrt-mcp: "+format, a...)
+}
+
+// orDash lists the words of a list, or "-" when it is empty.
+func orDash(l []string) string {
+	if len(l) == 0 {
+		return "-"
+	}
+	return strings.Join(l, " ")
 }

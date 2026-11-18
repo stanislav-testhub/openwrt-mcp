@@ -234,8 +234,9 @@ return baseclass.extend({
 		function decide(r, line, decision, confirm, dur) {
 			var buttons = line.querySelectorAll ? line.querySelectorAll('button') : [];
 			buttons.forEach(function(b) { b.disabled = true; });
-			return callDecide(r.id, decision, 'exact', dur || '15m', confirm || false).then(check).then(function() {
-				line.replaceChildren(E('em', {}, decision === 'allow' ? _('Allowed for %s.').format(WORDS[dur || '15m']) : _('Denied.')));
+			var once = r.kind === 'call'; // one call under a grant that already covers it: no breadth, no time
+			return callDecide(r.id, decision, once ? undefined : 'exact', once ? undefined : (dur || '15m'), confirm || false).then(check).then(function() {
+				line.replaceChildren(E('em', {}, decision !== 'allow' ? _('Denied.') : once ? _('Allowed once.') : _('Allowed for %s.').format(WORDS[dur || '15m'])));
 			}).catch(function(e) {
 				buttons.forEach(function(b) { b.disabled = false; });
 				if (e.code === 'needs_confirm')
@@ -255,7 +256,7 @@ return baseclass.extend({
 			if (data.writable) {
 				if (!full)
 					line.appendChild(E('button', { 'class': 'cbi-button cbi-button-action', 'type': 'button', 'data-act': 'allow',
-						'click': function() { decide(r, line, 'allow'); } }, _('Allow for 15 minutes')));
+						'click': function() { decide(r, line, 'allow'); } }, r.kind === 'call' ? _('Allow this call') : _('Allow for 15 minutes')));
 				line.appendChild(E('button', { 'class': 'cbi-button cbi-button-negative' + (full ? '' : ' mcp-sep'), 'type': 'button', 'data-act': 'deny',
 					'click': function() { decide(r, line, 'deny'); } }, _('Deny')));
 			}

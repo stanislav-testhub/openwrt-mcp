@@ -205,6 +205,26 @@ The trade-off is deliberate: **whoever holds a client's token or key can lock th
 `mfa_unlock` for up to an hour** by sending wrong codes. The alternative is unlimited guessing.
 The second factor does not protect against root.
 
+### Per-call approval
+
+`approve_tools` and `approve_scopes` in a policy make a call wait for a person, once, whatever grant covers it.
+
+- **Order.** Validation, toolset, deny floor, shell gate and argument rules refuse first and open no card; then the
+  grant; then approval; then the second factor. Approval never lifts a refusal.
+- **Any policy counts.** A call needs approval when any live policy of the client marks it, not only the policy that
+  grants it, so a timed grant (a chat answer, a second policy) cannot lift the restriction.
+- **Binding.** The approval matches client, tool, scope and a hash of the raw arguments, kept in memory; the stored
+  hash covers the redacted text and is not used for matching. It is used once (concurrent identical calls consume one),
+  expires 5 minutes after the decision, and a changed argument needs a new approval.
+- **Answers.** LuCI and `openwrt-mcp approve|deny` act as the router's administrator (already root, 8.1). In chat the
+  client relays the answer; for a tool in `mfa_tools` the form carries a TOTP code that reaches the daemon from the
+  person and is checked by the `mfa_unlock` limiter, so an agent that answers its own prompts cannot supply it. It proves
+  the second factor for that call only.
+- **Not covered.** A client that answers elicitation by itself approves calls that are not behind `mfa_tools`. An
+  approved `exec` is a root shell for those arguments, which the card shows redacted: a secret-looking value is masked,
+  so read what runs, not only what is shown.
+
+
 ## Scope of reports
 
 In scope: anything that lets an MCP client act outside the policies granted to it -- scope or

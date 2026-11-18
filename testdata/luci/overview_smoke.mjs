@@ -256,4 +256,21 @@ fresh();
 	assert.equal(find(root, x => x.attrs['data-grant']).length, 0);
 	assert.doesNotMatch(text(root), /Currently allowed/);
 }
+// 16. a request for one call is allowed once, with no breadth or time sent, and never as a timed grant;
+// a root command still waits for the page, where its arguments are shown
+fresh();
+{
+	const call = (id, tool, scope) => ({ id, kind: 'call', client: 'claude-code', tool, scope, args: '{"x":1}', state: 'open', created: iso(-5e3), expires: iso(500e3) });
+	state.st.requests = [ call('call0001', 'uci_apply', 'wireless.radio1.disabled'), call('call0002', 'exec', 'sh') ];
+	const root = await draw();
+	const c = card(root, 'call0001');
+	assert.match(text(c), /Allow this call/);
+	assert.doesNotMatch(text(c), /15 minutes/, 'a call is not allowed for a time');
+	byAct(c, 'allow')[0].listeners.click();
+	await flush();
+	assert.deepEqual(calls, [ [ 'call0001', 'allow', undefined, undefined, false ] ]);
+	assert.match(text(c), /Allowed once/);
+	assert.equal(byAct(card(root, 'call0002'), 'allow').length, 0, 'a root command is allowed on the page, where its arguments are shown');
+}
+
 console.log('ok');

@@ -1,6 +1,6 @@
 # Design note: per-call approval (v2.0)
 
-Status: built and tested (policy, store, gate, chat, rpcd `decide`, `approve|deny`); not run on a router, and the LuCI page still shows grant controls for these cards. Roadmap entry: [6.1](../ROADMAP.md#61-per-call-approval).
+Status: built and tested (policy, store, gate, chat, rpcd `decide`, `approve|deny`); the LuCI page and widget have a card for it. Not run on a router. Roadmap entry: [6.1](../ROADMAP.md#61-per-call-approval).
 Builds on [approve from the router](luci-approvals.md) (Milestone 8) and the second factor (1.5).
 
 ## What is missing
@@ -58,6 +58,8 @@ enough.
 - **`decide` in rpcd** has its own branch for call requests: it writes nothing, whatever breadth or duration
   the page sends (before it, LuCI answered "already allowed by an existing grant"). `openwrt-mcp approve|deny
   <id>` is the same function and refuses a request for a grant, which `allow` answers.
+- **The LuCI list must not close it.** `listRequests` marks an open request "allowed by policy" when a grant covers
+  it; a call request is by definition covered, so it is skipped there (found by a test, it would never have shown).
 - **`addTool` is generic**, so its body is compiled once per tool. The gate lives in `Server.gate`, a plain
   method; putting it inline cost 65 KB.
 

@@ -319,7 +319,7 @@ it can harm you, and each switch is audited.
 |---|---|---|---|
 | Pair from LuCI | `pairing` | A *Clients* tab: paste the key that `openwrt-mcp connect` prints, name the client, pick a starting preset (Read-only by default). Writes the same forced-command line as `authorize-key`. | Anyone with LuCI write access can add a key that reaches the router over SSH. |
 | Push hook | `push_hook` | Each new request fires the ubus event `openwrt-mcp.request` and runs the executables in `/etc/openwrt-mcp/hooks.d/` with the redacted request as JSON on stdin (10 s limit; group- or world-writable, non-executable and dot files are skipped). For Telegram, ntfy or Home Assistant; `examples/hooks/telegram` and `examples/hooks/ntfy` are ready to copy, with credentials read from UCI. A notification does not approve; it points at LuCI. | Request details leave the router, and a hook runs as root. |
-| Approve in chat | `chat_approve`, `list chat_approve_client` | A client that negotiates elicitation also shows the request in its own prompt. Exact scope only, 15 minutes, 1 hour or 8 hours, never for a root-shell tool or *Permit all*. | The client relays your answer. A client or agent that auto-answers prompts would grant itself. |
+| Approve in chat | `chat_approve`, `list chat_approve_client` | A client that negotiates elicitation also shows the request in its own prompt. For a grant: exact scope only, 15 minutes, 1 hour or 8 hours, never for a root-shell tool or *Permit all*. For one call (see *Approving one call at a time*): an exact `exec` too, since nothing is granted. | The client relays your answer. A client or agent that auto-answers prompts would grant itself. |
 
 **What an agent cannot do.** A LuCI administrator is already root, so a button gives no person more power. What
 must not happen is an agent widening its own grant, so a built-in **deny floor** refuses, whatever the grant
@@ -598,6 +598,32 @@ spent. A client with no secret counts the same, so the limit reveals nothing abo
 the counters are in memory (a restart, `mfa enrol` or a rotated secret clears them). Each wrong code
 is audited as `ERROR` and a lockout as `DENIED`; the code itself is never logged. The price: whoever
 holds a client's token can keep that client locked out for up to an hour.
+
+### Approving one call at a time
+
+A grant covers every call in its scope until it expires. To make a tool or scope wait for a person each time,
+mark it in the policy that grants it:
+
+```
+config policy
+	option client 'claude-code'
+	list tools 'exec'
+	list tools 'uci_apply'
+	list scopes '*'
+	list approve_tools 'exec'          # '*' marks every tool the policy grants
+	list approve_scopes 'firewall.*'   # globs over the call's scope, as in scopes
+```
+
+A marked call is held (`request_wait`) or returns `pending` with a request id, and shows as a card in LuCI, as a
+prompt in a client that negotiates elicitation (`chat_approve`), and to `openwrt-mcp approve <id>` / `deny <id>`.
+An approval is bound to the client, tool, scope and the exact arguments, is used once, and lasts 5 minutes from the
+decision; a call with other arguments needs its own. It grants nothing, so an `exec` can be approved in chat. For a tool
+in `mfa_tools` the chat prompt asks for the current authenticator code, checked with the same failed-attempt
+limit and single-use rule as `mfa_unlock`; it covers that one call and opens no window.
+
+Marking applies to every policy of the client, so a timed grant from an approval cannot lift it. A call the deny floor,
+a rule or the shell gate refuses opens no card: approval cannot lift a refusal. The client relays a chat answer, so a
+client that answers its own prompts approves itself; mark a tool behind `mfa_tools` where that matters.
 
 ---
 

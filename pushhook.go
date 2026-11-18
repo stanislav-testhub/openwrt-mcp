@@ -25,6 +25,7 @@ const (
 // pushPayload is what a hook receives. Args are the redacted text the audit log holds.
 type pushPayload struct {
 	Event   string    `json:"event"`
+	Kind    string    `json:"kind,omitempty"` // "call": one call under a grant that already covers it
 	ID      string    `json:"id"`
 	Client  string    `json:"client"`
 	Tool    string    `json:"tool"`
@@ -72,7 +73,7 @@ func (s *Server) pushRequest(r Request) {
 	}
 	s.pushMu.Lock() // one batch at a time: a burst of requests must not become a burst of processes
 	defer s.pushMu.Unlock()
-	body, _ := json.Marshal(pushPayload{Event: "request", ID: r.ID, Client: r.Client, Tool: r.Tool,
+	body, _ := json.Marshal(pushPayload{Event: "request", Kind: r.Kind, ID: r.ID, Client: r.Client, Tool: r.Tool,
 		Scope: r.Scope, Args: r.Args, Created: r.Created, Expires: r.Expires})
 	scripts, skipped := hookScripts(sysPath(hooksDir))
 

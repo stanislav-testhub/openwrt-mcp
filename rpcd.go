@@ -205,7 +205,13 @@ func (e rpcdEnv) listRequests(cfg *Config) ([]rpcdRequest, error) {
 	out := make([]rpcdRequest, 0, len(reqs))
 	for _, r := range reqs {
 		if r.State == reqOpen {
-			if p, _, _ := cfg.authorise(r.Client, r.Tool, requestScopes(r), now); p != nil {
+			// A grant closes a request for a grant, not one for a call: the grant is what makes it a call.
+			granted := false
+			if r.Kind != kindCall {
+				p, _, _ := cfg.authorise(r.Client, r.Tool, requestScopes(r), now)
+				granted = p != nil
+			}
+			if granted {
 				r.State, r.Decider, r.Decided = reqAllowed, "policy", now
 			} else if now.After(r.Expires) {
 				r.State = reqExpired

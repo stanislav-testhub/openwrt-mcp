@@ -649,7 +649,7 @@ return view.extend({
 		function decide(r, decision, breadth, duration, confirm) {
 			var before = clientPolicies(r.client).map(policyKey);
 			return callDecide(r.id, decision, breadth, duration, confirm || false).then(check).then(function() {
-				var rec = { id: r.id, client: r.client, decision: decision, duration: duration, action: requestAction(r), added: [], at: Date.now() };
+				var rec = { id: r.id, client: r.client, decision: decision, duration: duration, action: requestAction(r), added: [], at: Date.now(), once: r.kind === 'call' };
 				ui_.answered.push(rec);
 				return refresh().then(function() {
 					rec.added = clientPolicies(r.client).map(policyKey).filter(function(k) { return before.indexOf(k) < 0; });
@@ -693,7 +693,7 @@ return view.extend({
 			var by = {};
 			if (!data.writable)
 				return [];
-			open.forEach(function(r) { if (!isFullControl(r)) (by[r.client] = by[r.client] || []).push(r); });
+			open.forEach(function(r) { if (!isFullControl(r) && r.kind !== 'call') (by[r.client] = by[r.client] || []).push(r); });
 			return Object.keys(by).filter(function(c) { return by[c].length > 1; }).map(function(c) {
 				var list = by[c], n = list.length, dur = ui_.bulk[c] || ONCE;
 				return E('div', { 'class': 'cbi-section-node mcp-card mcp-bulk', 'data-bulk': c }, [
@@ -737,7 +737,37 @@ return view.extend({
 			return out;
 		}
 
+		// A request for one call: the policy marks the tool `approve`, so a grant already covers it. The
+		// answer settles this call only; there is no breadth, no duration and nothing to undo.
+		function callCard(r) {
+			var full = isFullControl(r), name = displayName(r.client);
+			var kids = [
+				E('div', { 'class': 'mcp-head' }, [
+					E('h4', {}, _('%s wants to %s, once').format(name, requestAction(r))),
+					E('span', { 'class': 'mcp-dim' }, [ clock('waiting', r.created), ' · ', clock('closes', r.expires) ])
+				]),
+				E('div', { 'class': 'mcp-line' }, _('Your settings ask you to approve each call of this kind. Allowing runs exactly this call, once, and gives nothing else.'))
+			];
+			if (full)
+				kids.push(E('p', {}, E('strong', {}, _('This is a root command. Read the arguments below before you allow it.'))));
+			kids.push(E('div', { 'class': 'mcp-line mcp-raw' }, [
+				E('code', {}, [ _('Tool'), ' ', r.tool ].join(' ')),
+				E('code', {}, [ _('Limit'), ' ', r.scope || '*' ].join(' ')),
+				r.args ? E('code', {}, [ _('Arguments'), ' ', r.args ].join(' ')) : '',
+				E('code', {}, [ _('Request'), ' ', r.id ].join(' '))
+			]));
+			if (data.writable)
+				kids.push(E('div', { 'class': 'mcp-row mcp-actions' }, [
+					btn('action', 'allow-call', _('Allow this call'), function() { decide(r, 'allow'); }),
+					btn('negative', 'deny', _('Deny'), function() { decide(r, 'deny'); }, { 'class': 'cbi-button cbi-button-negative mcp-sep' })
+				]));
+			return E('div', { 'class': 'cbi-section-node mcp-card mcp-req ' + (full ? 'mcp-req-full' : 'mcp-req-change'),
+				'data-request': r.id, 'data-kind': 'call' }, kids);
+		}
+
 		function requestCard(r) {
+			if (r.kind === 'call')
+				return callCard(r);
 			var full = isFullControl(r), name = displayName(r.client);
 			var tool = byName[r.tool] || {};
 			var st = reqState(r);
@@ -824,7 +854,8 @@ return view.extend({
 		}
 
 		function answeredLine(rec) {
-			var text = rec.decision === 'allow' ?
+			var text = rec.decision === 'allow' && rec.once ?
+				_('Allowed once · %s asked to %s').format(displayName(rec.client), rec.action) : rec.decision === 'allow' ?
 				_('Allowed for %s · %s asked to %s').format(DURATION_WORDS[rec.duration] || rec.duration, displayName(rec.client), rec.action) :
 				_('Denied · %s asked to %s').format(displayName(rec.client), rec.action);
 			var kids = [ E('span', {}, text) ];

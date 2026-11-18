@@ -105,7 +105,7 @@ func (s *Server) awaitCallApproval(ctx context.Context, sess *mcp.ServerSession,
 		}
 	}
 	reason := fmt.Sprintf("approval needed: %s on %s is held for a human's yes, once, for exactly these arguments", tool, orStar(scope))
-	denial := requestHint(reason, req, time.Now())
+	denial := requestHint(reason, req, time.Now()) + fmt.Sprintf("\n  or on the router: openwrt-mcp approve %s", req.ID)
 	if cfg.RequestWait <= 0 {
 		return deny(denial)
 	}

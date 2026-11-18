@@ -419,6 +419,28 @@ config rule 'no_recursive_rm'
 - 客户端在 initialize 时声明扩展 `io.modelcontextprotocol/ui` 及 `text/html;profile=mcp-app`。只有这时,`tools/list` 才为这三个工具带上 `_meta.ui.resourceUri`,`resources/read` 才提供 `ui://openwrt-mcp/clients`、`/audit` 和 `/approvals` 页面。
 
 页面绘制宿主交给它的结果(与模型得到的文本或行相同,所以遮蔽和清理已经完成)。它只写入文本节点,采用 `default-src 'none'` 策略,从不调用工具也不跟随链接:请求视图不能批准任何东西。尚未在真实宿主中运行;已在带有恶意主机名和 SSID 的浏览器测试台中验证。
+### 逐次批准调用
+
+授权在到期前覆盖其范围内的每次调用。若要让某个工具或范围每次都等待人工批准,请在授予它的策略中标记:
+
+```
+config policy
+	option client 'claude-code'
+	list tools 'exec'
+	list tools 'uci_apply'
+	list scopes '*'
+	list approve_tools 'exec'          # '*' 标记该策略授予的所有工具
+	list approve_scopes 'firewall.*'   # 对调用范围的 glob,写法同 scopes
+```
+
+被标记的调用会被挂起(`request_wait`),或立即返回带请求编号的 `pending`。可在 LuCI 卡片、支持 elicitation 的客户端
+(`chat_approve`)或 `openwrt-mcp approve <id>` / `deny <id>` 中处理。批准绑定客户端、工具、范围和完全相同的参数,只能使用一次,
+自决定起 5 分钟有效;参数不同的调用需要单独批准。它不授予任何权限,因此 `exec` 也可以在聊天中批准。对于列在 `mfa_tools` 中的工具,
+聊天会要求输入当前验证码(与 `mfa_unlock` 相同的失败次数限制和一次性规则),只对这一次调用有效,不会打开窗口。
+
+标记对该客户端的所有策略生效,因此限时授权无法解除它。被底线、规则或 shell 闸门拒绝的调用不会产生卡片。聊天中的回答由客户端转发:
+会自行回答提示的客户端等于自己批准自己;在这点重要的地方请把工具放到 `mfa_tools` 之下。
+
 ### 第二因素
 
 与上游相同:`openwrt-mcp mfa enrol <client>` 会打印一个 `otpauth://` URI;然后在策略中设置

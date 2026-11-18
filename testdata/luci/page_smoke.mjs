@@ -53,7 +53,7 @@ const handlers = {
 		if (decideReply) return decideReply(p);
 		const r = state.st.requests.find(x => x.id === p[0]);
 		r.state = p[1] === 'allow' ? 'allowed' : 'denied';
-		if (p[1] === 'allow')
+		if (p[1] === 'allow' && r.kind !== 'call') // the plugin writes nothing for one call
 			state.st.policies.push({ index: state.st.policies.filter(x => x.client === r.client).length, client: r.client, tools: [ r.tool ],
 				scopes: [ r.scope ], expires: iso(900e3), expired: false, enabled: true });
 		return { id: p[0], state: r.state };
@@ -1050,4 +1050,32 @@ fresh();
 	assert.doesNotMatch(text(main), /\b(uci_apply|uci_get|system_status|pkg_change)\b|wireless\.\*/);
 	assert.match(text(abilityRow(root, 'uci_apply')), /Limited to: Wi-Fi settings/);
 }
+// 27. A request for one call (the policy marks the tool `approve`): one allow button, the arguments on the card,
+// no grant controls, no Undo, and never part of a "allow all" grant
+fresh();
+{
+	const call = (id, argv) => ({ id, kind: 'call', client: 'claude-code', tool: 'exec', scope: 'ls', family: 'ls',
+		args: JSON.stringify({ argv }), state: 'open', created: iso(-5e3), expires: iso(500e3) });
+	state.st.requests = [ call('call0001', [ 'ls', '/' ]), call('call0002', [ 'ls', '/tmp' ]) ];
+	const { root } = await load();
+	const c = card(root, 'call0001');
+	assert.equal(byAct(c, 'allow-call').length, 1, 'one button to allow the call');
+	for (const a of [ 'allow-once', 'allow', 'menu', 'allow-full', 'confirm-full' ])
+		assert.equal(byAct(c, a).length, 0, a + ' is offered for a single call');
+	assert.match(text(c), /once/, 'the card says it is one call');
+	assert.ok(text(c).includes('{"argv":["ls","/"]}'), 'the arguments are on the card');
+	assert.match(text(c), /root command/, 'an exec call carries the root warning');
+	assert.equal(find(pane(root, 'overview'), x => x.attrs['data-bulk']).length, 0, 'two call requests are not one grant');
+	byAct(c, 'allow-call')[0].listeners.click();
+	await flush();
+	assert.deepEqual(calls[0], [ 'decide', [ 'call0001', 'allow', undefined, undefined, false ] ], 'no breadth and no duration are sent');
+	const line = find(pane(root, 'overview'), x => x.attrs['data-answered'] === 'call0001')[0];
+	assert.match(text(line), /Allowed once/);
+	assert.equal(byAct(line, 'undo').length, 0, 'there is no grant to undo');
+	assert.equal(state.st.policies.length, 4, 'the page wrote no grant');
+	byAct(card(root, 'call0002'), 'deny')[0].listeners.click();
+	await flush();
+	assert.deepEqual(calls[1], [ 'decide', [ 'call0002', 'deny', undefined, undefined, false ] ]);
+}
+
 console.log('ok');

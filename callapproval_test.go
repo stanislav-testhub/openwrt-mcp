@@ -651,3 +651,55 @@ func TestCLIApproveRefusesAGrantRequest(t *testing.T) {
 		t.Error("approve on an unknown request succeeded")
 	}
 }
+
+// The grant that covers a call is what makes it a call request, so the page must not show it as
+// "already allowed by a grant", which is what an open grant request becomes once a grant covers it.
+func TestAnOpenCallRequestStaysOpenOnTheLuCIPage(t *testing.T) {
+	r := rigWithApprove(t)
+	q := r.openCall()
+	st := r.ok("status", map[string]any{})
+	var found map[string]any
+	for _, x := range st["requests"].([]any) {
+		if m := x.(map[string]any); m["id"] == q.ID {
+			found = m
+		}
+	}
+	if found == nil {
+		t.Fatalf("request %s is not listed: %v", q.ID, st["requests"])
+	}
+	if found["state"] != "open" || found["kind"] != "call" {
+		t.Errorf("listed as state %v kind %v, want open call", found["state"], found["kind"])
+	}
+}
+
+func TestThePushPayloadSaysWhenTheRequestIsForOneCall(t *testing.T) {
+	b, _ := json.Marshal(pushPayload{Event: "request", Kind: kindCall})
+	if !strings.Contains(string(b), `"kind":"call"`) {
+		t.Errorf("payload %s does not carry the kind", b)
+	}
+	b, _ = json.Marshal(pushPayload{Event: "request"})
+	if strings.Contains(string(b), "kind") {
+		t.Errorf("a grant request changed its payload: %s", b)
+	}
+}
+
+func TestPoliciesListsWhatNeedsApproval(t *testing.T) {
+	c := newCLI(t)
+	if err := os.WriteFile(c.config, []byte(policyFor("claude-code", []string{"exec", "uci_apply"}, "*")+
+		"\tlist approve_tools 'exec'\n\tlist approve_scopes 'firewall.*'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code := c.run("policies")
+	if code != 0 || !strings.Contains(out, "approve: tools exec; scopes firewall.*") {
+		t.Errorf("policies (exit %d) = %q, want the approve line", code, out)
+	}
+}
+
+func TestThePendingMessageNamesTheCommandOnTheRouter(t *testing.T) {
+	s, _ := approveServer(t, "0", "")
+	out, isErr := callText(t, connectClient(t, s, "c"), "uci_get", uciGetCall)
+	req := waitForOpenRequest(t, s)
+	if !isErr || !strings.Contains(out, "openwrt-mcp approve "+req.ID) {
+		t.Errorf("pending message %q does not give `openwrt-mcp approve %s`", out, req.ID)
+	}
+}
