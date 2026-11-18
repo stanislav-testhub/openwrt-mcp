@@ -1049,6 +1049,8 @@ part of the deny floor.
 
 ### 6.1 Per-call approval
 
+**Status (unreleased): built** (`callapproval.go`, design note [`docs/per-call-approval.md`](docs/per-call-approval.md)): `approve_tools` and `approve_scopes` in a policy, one-shot tokens bound to the raw arguments in the request store (`kind=call`), chat approval of one exact call (a code from the authenticator for tools behind a second factor), held calls, `pending` with a retry, rpcd `decide` and `openwrt-mcp approve|deny <id>`. Mutation-checked (14 mutants killed). Not run on a router; the LuCI cards still show grant controls (the backend ignores them for a call); the push hook does not yet announce call requests.
+
 - **Problem.** The TOTP window approves everything the client's grants allow for its whole duration. There is no
   way to say "this one `exec`, with these arguments, yes".
 - **Ships.**
@@ -1148,6 +1150,19 @@ part of the deny floor.
 - **Ships.** Opt-in MCP Apps views for the client table, the security audit and pending approvals. Text stays the
   default, and nothing opens unless the client asks for it.
 - **Precedent.** serena's users asked for its dashboard *not* to open by default.
+
+### 6.7 Security review of the whole code
+
+Added for 2.0.0: a major release is where a full review belongs, and this project is root on a network device.
+
+- **Ships.** A review of every code path that reaches the router or the owner's decisions, written up as findings with a fix or an accepted-risk note each:
+  - the policy gate end to end (`authorise`, floor, rules, approval, MFA) and the order they run in;
+  - every write path (`uci_apply`, `managed_file`, `pkg_change`, `sysupgrade`, `wg_*`, `client_access`, `exec`, `ubus_call`) against the deny floor and `SECURITY.md`;
+  - the state and secret files (modes, atomic writes, symlinks), the request mirror and the rpcd plugin as a second writer;
+  - the transports (stdio bridge, loopback HTTP, MCP Apps pages) and output masking;
+  - `install.sh`, `install-router.sh`, the LuCI files, and the dependency set.
+- **Method.** The threat model of 1.3 as the checklist, `go vet` and `govulncheck`, fuzz targets for every parser of agent-supplied text, and a second reader with no part in writing the code under review.
+- **Done when.** Findings are fixed with a failing test first, or recorded in `SECURITY.md` as accepted with the reason; the review notes live in `docs/`.
 
 ---
 

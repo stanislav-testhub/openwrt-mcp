@@ -309,14 +309,34 @@ func (m *MFAStore) Unlock(client, code string, window time.Duration, now time.Ti
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reloadLocked()
-
-	if f := m.fails[client]; f != nil && now.Before(f.until) {
-		return time.Time{}, &LockoutError{RetryAfter: f.until.Sub(now)}
+	if err := m.attemptLocked(client, code, now); err != nil {
+		return time.Time{}, err
 	}
-	until, err := m.checkLocked(client, code, window, now)
+	until := now.Add(window)
+	m.unlocks[client] = until
+	return until, nil
+}
+
+// Verify checks a code the way Unlock does, with the same failed-attempt limit and the same
+// single-use rule, but opens no window: it proves the second factor for one action (approving a call
+// in chat) and leaves the unlock state alone.
+func (m *MFAStore) Verify(client, code string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reloadLocked()
+	return m.attemptLocked(client, code, now)
+}
+
+// attemptLocked is one counted attempt: refused without a look during a lockout, otherwise checked,
+// with a success clearing the count and a failure adding to it. Callers hold m.mu.
+func (m *MFAStore) attemptLocked(client, code string, now time.Time) error {
+	if f := m.fails[client]; f != nil && now.Before(f.until) {
+		return &LockoutError{RetryAfter: f.until.Sub(now)}
+	}
+	err := m.checkLocked(client, code, now)
 	if err == nil {
 		delete(m.fails, client) // success clears the count and the streak
-		return until, nil
+		return nil
 	}
 	if m.fails == nil {
 		m.fails = map[string]*failState{}
@@ -339,17 +359,17 @@ func (m *MFAStore) Unlock(client, code string, window time.Duration, now time.Ti
 		f.streak++
 		f.count = 0
 		f.until = now.Add(d)
-		return time.Time{}, &LockoutError{RetryAfter: d}
+		return &LockoutError{RetryAfter: d}
 	}
-	return time.Time{}, err
+	return err
 }
 
 // checkLocked is the code check proper. Callers hold m.mu and have handled the lockout.
-func (m *MFAStore) checkLocked(client, code string, window time.Duration, now time.Time) (time.Time, error) {
+func (m *MFAStore) checkLocked(client, code string, now time.Time) error {
 	secret := m.secrets[client]
 	code = strings.TrimSpace(code)
 	if secret == "" || len(code) != totpDigits {
-		return time.Time{}, fmt.Errorf("invalid code")
+		return fmt.Errorf("invalid code")
 	}
 
 	step := uint64(now.Unix()) / uint64(totpStep.Seconds())
@@ -357,7 +377,7 @@ func (m *MFAStore) checkLocked(client, code string, window time.Duration, now ti
 		ctr := step + uint64(skew)
 		want, err := totpAt(secret, ctr)
 		if err != nil {
-			return time.Time{}, fmt.Errorf("invalid code")
+			return fmt.Errorf("invalid code")
 		}
 		if subtle.ConstantTimeCompare([]byte(want), []byte(code)) != 1 {
 			continue
@@ -365,14 +385,12 @@ func (m *MFAStore) checkLocked(client, code string, window time.Duration, now ti
 		// Replay: a code is single-use. Without this, a code shoulder-surfed or captured
 		// from a log is good for its whole 90-second acceptance span.
 		if last, seen := m.lastCtr[client]; seen && ctr <= last {
-			return time.Time{}, fmt.Errorf("code already used")
+			return fmt.Errorf("code already used")
 		}
 		m.lastCtr[client] = ctr
-		until := now.Add(window)
-		m.unlocks[client] = until
-		return until, nil
+		return nil
 	}
-	return time.Time{}, fmt.Errorf("invalid code")
+	return fmt.Errorf("invalid code")
 }
 
 // UnlockedUntil returns when the client's window closes, and whether it is open now.

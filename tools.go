@@ -338,29 +338,25 @@ func addTool[In any](s *Server, srv *mcp.Server, client, name, desc string, ann 
 			var heldSlot func()
 			var approvedNote string
 			if !ungatedTools[name] {
-				now := time.Now()
-				p, reason, missing := s.cfg().authorise(client, name, scopes, now)
-				if p == nil {
-					a := s.awaitApproval(ctx, req.Session, req.Params.InputResponses, client, name, scopes, reason, missing, ev.Args)
-					if a.input != nil {
-						return a.input, nil, nil // the question, not an outcome: the retry carries the answer
-					}
-					if a.p == nil {
-						return finish(errResultCoded(a.denial, codeLine(a.code)), OutcomeDenied, "", a.denial)
-					}
-					p, heldSlot = a.p, a.release
-					if heldSlot != nil {
-						defer heldSlot()
-					}
-					approvedNote = fmt.Sprintf("approved after %d s (request %s)", int(a.waited.Seconds()), a.reqID)
-					now = time.Now()
+				g := s.gate(ctx, req, client, name, scopes, in, ev.Args)
+				if g.input != nil {
+					return g.input, nil, nil // the question, not an outcome: the retry carries the answer
 				}
+				if g.p == nil {
+					return finish(errResultCoded(g.denial, codeLine(g.code)), OutcomeDenied, "", g.denial)
+				}
+				p := g.p
+				approvedNote, heldSlot = g.note, g.release
+				if heldSlot != nil {
+					defer heldSlot()
+				}
+				now := time.Now() // after any wait for approval
 				if p.permitsAll() {
 					ev.Via = permitAllAuditVia
 				}
 				// Second factor, checked after authorisation so an unauthorised caller
 				// learns nothing about which tools are MFA-gated.
-				if r := s.mfaGate(p, client, name, now); r != "" {
+				if r := s.mfaGate(p, client, name, now); r != "" && !g.mfaDone {
 					return finish(errResultCoded(r, codeLine(codeMFARequired)), OutcomeDenied, "", r)
 				}
 			}

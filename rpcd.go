@@ -375,6 +375,21 @@ func rpcdDecide(env rpcdEnv, raw json.RawMessage) (any, error) {
 	case now.After(r.Expires):
 		return nil, rpcdFail("request %s expired: the agent has to ask again", r.ID)
 	}
+	if r.Kind == kindCall {
+		// One call under a grant that already covers it (callapproval.go): the answer settles that
+		// call and writes nothing, whatever breadth or duration came with it.
+		state, verb := reqDenied, "denied"
+		if in.Decision == "allow" {
+			state, verb = reqAllowed, "allowed (this call only)"
+			r.Expires = now.Add(callTokenTTL)
+		}
+		r.State, r.Decider, r.Decided = state, rpcdActor, now
+		if err := writeMirror(env.requestsPath, reqs); err != nil {
+			return nil, rpcdFail("cannot update the request list: %v", err)
+		}
+		rpcdAudit(cfg, env, "decide", r.Client, r.Scope, fmt.Sprintf("%s %s by %s: %s", r.ID, verb, rpcdActor, r.Tool))
+		return map[string]any{"id": r.ID, "state": string(state)}, nil
+	}
 	if p, _, _ := cfg.authorise(r.Client, r.Tool, requestScopes(*r), now); p != nil {
 		return nil, rpcdFail("request %s is already allowed by an existing grant", r.ID)
 	}
@@ -684,4 +699,34 @@ func setServerOption(configPath, name, value string) error {
 		return err
 	}
 	return os.Rename(tmp, configPath)
+}
+
+// cliDecide is `openwrt-mcp approve|deny <id>`: it answers a request for one call (kindCall) the way
+// the LuCI button does. A request for a grant is refused here, because `allow` names the client,
+// tool, scope and time that a grant needs, and one word must not widen a policy.
+func cliDecide(env rpcdEnv, id string, allow bool) (string, error) {
+	reqs, err := readMirror(env.requestsPath)
+	if err != nil {
+		return "", err
+	}
+	i := slices.IndexFunc(reqs, func(r Request) bool { return r.ID == id })
+	if i < 0 {
+		return "", fmt.Errorf("no request %q", id)
+	}
+	if reqs[i].Kind != kindCall {
+		return "", fmt.Errorf("request %s asks for a grant, not for one call: give it with `openwrt-mcp allow %s %s '%s' <time>`, or decide it in LuCI",
+			id, reqs[i].Client, reqs[i].Tool, reqs[i].Scope)
+	}
+	decision := "deny"
+	if allow {
+		decision = "allow"
+	}
+	raw, _ := json.Marshal(map[string]any{"id": id, "decision": decision})
+	if _, err := rpcdDecide(env, raw); err != nil {
+		return "", err
+	}
+	if allow {
+		return fmt.Sprintf("approved request %s: %s for %s, once; the agent's identical call now runs", id, reqs[i].Tool, reqs[i].Client), nil
+	}
+	return fmt.Sprintf("denied request %s", id), nil
 }

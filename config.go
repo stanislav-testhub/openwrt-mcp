@@ -124,6 +124,11 @@ type Policy struct {
 	MFATools  []string
 	MFAWindow time.Duration
 
+	// ApproveTools and ApproveScopes mark calls that a human must approve one at a time, whatever
+	// grant covers them (callapproval.go, ROADMAP 6.1). Empty is the default and gates nothing.
+	ApproveTools  []string
+	ApproveScopes []string
+
 	mu   sync.Mutex
 	hits []time.Time // rolling 60s window; process-scoped by design (see README)
 }
@@ -346,6 +351,13 @@ func policyFromSection(s uciSection) (*Policy, error) {
 			return nil, fmt.Errorf("mfa_tools names %q, which this policy does not grant", t)
 		}
 	}
+	p.ApproveTools = append(s.Lists["approve_tools"], strings.Fields(s.Options["approve_tools"])...)
+	for _, t := range p.ApproveTools {
+		if !contains(p.Tools, t) && t != "*" {
+			return nil, fmt.Errorf("approve_tools names %q, which this policy does not grant", t)
+		}
+	}
+	p.ApproveScopes = append(s.Lists["approve_scopes"], strings.Fields(s.Options["approve_scopes"])...)
 	w, err := parseMFAWindow(s.Options["mfa_window"])
 	if err != nil {
 		return nil, fmt.Errorf("bad 'mfa_window': %w", err)

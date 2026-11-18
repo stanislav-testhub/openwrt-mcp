@@ -350,6 +350,15 @@ func main() {
 		must(err)
 		must(runWGShow(os.Stdout, cfg, name, keep))
 
+	case "approve", "deny":
+		// Out-of-band answer to a held call (ROADMAP 6.1): the daemon sees it through the request mirror.
+		if len(args) != 2 {
+			die("usage: openwrt-mcp " + args[0] + " <request-id>   (a request for one call; grants are given with `allow`)")
+		}
+		msg, err := cliDecide(rpcdEnv{configPath: *configPath, statePath: *statePath, requestsPath: sysPath(requestsPath)}, args[1], args[0] == "approve")
+		must(err)
+		fmt.Println(msg)
+
 	case "rpcd":
 		// What /usr/libexec/rpcd/openwrt-mcp runs: the LuCI approval methods (rpcd.go).
 		os.Exit(runRpcd(rpcdEnv{configPath: *configPath, statePath: *statePath, requestsPath: sysPath(requestsPath)},
@@ -490,6 +499,7 @@ func usage() {
   allow    <client> @all <dur<=24h> --shell-equivalent   permit everything, briefly (a root shell)
   revoke   <client>                           remove every policy for a client (config: %s)
   policies                                    show current grants
+  approve|deny <request-id>                   answer a held call that a policy marks approve (once)
   prune    [--older-than <dur>]               delete expired grants (audited)
   status   [--json] [--audit N] [--all]        daemon state, pairings, grants, recent audit
   mfa      enrol <client> [device] | status   optional TOTP second factor for gated tools

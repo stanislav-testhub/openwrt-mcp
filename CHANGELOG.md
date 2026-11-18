@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased -- 2.0.0
+
+Added
+- **Per-call approval (ROADMAP 6.1).** A policy can mark tools (`list approve_tools`, `*` for all) or scopes (`list approve_scopes`, globs) as needing a human's yes for each call, whatever grant covers them. The call is held (`request_wait`) or returns `pending` with a request id; the answer is a one-shot approval bound to the client, tool, scope and the exact arguments, valid 5 minutes from the decision, used once (eight concurrent identical calls consume one). Answers: the chat prompt of 8.9 for a client that negotiates elicitation (an `exec` too, since nothing is granted; for a tool behind `mfa_tools` the form asks for the authenticator code, checked with the `mfa_unlock` limiter and replay rule, good for that call only), LuCI, or `openwrt-mcp approve|deny <id>`. Approval holds whichever of the client's policies grants the call, so a timed grant cannot lift it; a refusal by the floor, a rule or the shell gate opens no card. Mutation-checked; not run on a router.
+- `MFAStore.Verify`: a code check with the same limiter and replay rule as `Unlock` that opens no window.
+
+Changed
+- The stripped mipsle-softfloat size budget is 13.40 MB (13.37 MB measured), one 64 KiB linker step.
+
 ## 1.9.0 -- per-device access, managed files, rules, interactive views
 
 Added
