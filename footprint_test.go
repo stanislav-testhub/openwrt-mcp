@@ -17,7 +17,7 @@ import (
 // 54 936 bytes after Milestone 10.2 moved the package-level regexps behind lazyRegexp (it was 2 557 528).
 // New package-level work belongs behind lazyRegexp or sync.OnceValue.
 const (
-	maxStrippedMipsleBytes = 13_400_000 // 6.2: ubus_call and exec rules, shell gate (+4 KB); 6.1: per-call approval, approve/deny (one 64 KiB linker step, 13.30 to 13.37 MB)
+	maxStrippedMipsleBytes = 13_500_000 // 6.7: security-audit fixes (one 64 KiB linker step, 13.37 to 13.44 MB); 6.2: ubus_call and exec rules, shell gate (+4 KB); 6.1: per-call approval, approve/deny (one 64 KiB linker step, 13.30 to 13.37 MB)
 	maxStartupHeapBytes    = 100_000
 )
 

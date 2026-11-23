@@ -71,12 +71,22 @@ var uciConfDir = "/etc/config"
 func (s *Server) pendingPath() string  { return pendingPath(s.statePath) }
 func (s *Server) snapshotRoot() string { return rollbackDir(s.statePath) }
 
-func (s *Server) pendingSummary() string {
+// pendingSummary names each pending apply for any client: configs, owner and deadline, never the
+// token, which confirms or reverts it (audit 6.7).
+func (s *Server) pendingSummary() string { return s.pendingSummaryFor("") }
+
+// pendingSummaryFor is pendingSummary with the tokens of client's own applies, so a client that
+// lost its token can still confirm its own change.
+func (s *Server) pendingSummaryFor(client string) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var out []string
 	for _, p := range s.pending {
-		out = append(out, fmt.Sprintf("%s (%s by %s, reverts %s)", p.Token, strings.Join(p.Configs, ","),
+		tok := "token held by " + p.Client
+		if client != "" && p.Client == client {
+			tok = p.Token
+		}
+		out = append(out, fmt.Sprintf("%s (%s by %s, reverts %s)", tok, strings.Join(p.Configs, ","),
 			p.Client, p.Deadline.Format(time.RFC3339)))
 	}
 	return strings.Join(out, "; ")
@@ -120,7 +130,7 @@ func (s *Server) uciApply(ctx context.Context, client string, in uciApplyIn) (st
 	unlock := sync.OnceFunc(s.applyMu.Unlock)
 	defer unlock()
 
-	if err := s.preflight(ctx, names, in); err != nil {
+	if err := s.preflight(ctx, client, names, in); err != nil {
 		return "", "", err
 	}
 
@@ -252,9 +262,9 @@ func probeSection(ctx context.Context, in uciApplyIn, timeout time.Duration) str
 
 // preflight is what every apply needs to be true before it stages or replaces anything.
 // The caller holds applyMu.
-func (s *Server) preflight(ctx context.Context, names []string, in uciApplyIn) error {
+func (s *Server) preflight(ctx context.Context, client string, names []string, in uciApplyIn) error {
 	if !in.DryRun {
-		if p := s.pendingSummary(); p != "" {
+		if p := s.pendingSummaryFor(client); p != "" {
 			return pending("an apply is already pending confirmation: %s\n"+
 				"call uci_confirm or uci_rollback first", p)
 		}
@@ -306,7 +316,7 @@ func (s *Server) uciRestore(ctx context.Context, client string, in uciApplyIn) (
 	s.applyMu.Lock()
 	unlock := sync.OnceFunc(s.applyMu.Unlock)
 	defer unlock()
-	if err := s.preflight(ctx, names, in); err != nil {
+	if err := s.preflight(ctx, client, names, in); err != nil {
 		return "", "", err
 	}
 	var mgmt []string
@@ -453,6 +463,33 @@ func (s *Server) take(token string) *pendingApply {
 	}
 	delete(s.pending, token)
 	return p
+}
+
+// uciConfirmFor and uciRollbackFor are the MCP tools: only the client that made the pending apply
+// may settle it. Another client's change runs out its timer and reverts, the safe default.
+func (s *Server) uciConfirmFor(ctx context.Context, client, token string) (string, string, error) {
+	if err := s.ownsPending(client, token); err != nil {
+		return "", "", err
+	}
+	return s.uciConfirm(ctx, token)
+}
+
+func (s *Server) uciRollbackFor(ctx context.Context, client, token string) (string, string, error) {
+	if err := s.ownsPending(client, token); err != nil {
+		return "", "", err
+	}
+	return s.uciRollbackNow(ctx, token)
+}
+
+func (s *Server) ownsPending(client, token string) error {
+	s.mu.RLock()
+	p, ok := s.pending[token]
+	s.mu.RUnlock()
+	if ok && p.Client != client {
+		return withCode(codePolicyDenied, fmt.Errorf("denied: this pending apply was made by %q; only that client can confirm or roll it back, "+
+			"and otherwise it reverts at %s", p.Client, p.Deadline.Format(time.RFC3339)))
+	}
+	return nil
 }
 
 func (s *Server) uciConfirm(_ context.Context, token string) (string, string, error) {

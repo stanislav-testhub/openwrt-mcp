@@ -482,7 +482,7 @@ func (s *Server) pkgConfigResolve(ctx context.Context, client string, in pkgConf
 	if dir, name := path.Split(live); dir == "/etc/config/" {
 		s.applyMu.Lock()
 		defer s.applyMu.Unlock()
-		if p := s.pendingSummary(); p != "" {
+		if p := s.pendingSummaryFor(client); p != "" {
 			return "", "", pending("an apply is already pending confirmation: %s", p)
 		}
 		timeout := clampSec(in.Timeout, 90, 600)

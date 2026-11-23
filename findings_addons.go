@@ -55,7 +55,7 @@ func checkTTYD(sn *snapshot) ([]finding, error) {
 		}
 		out = append(out, newFinding("ttyd-open", sev,
 			"ttyd gives a shell with no login to anyone who reaches it on "+where,
-			fmt.Sprintf("ttyd.%s: no credential, command %s", s, clip(strings.Fields(t.get(s, "command"))[0], 40))))
+			fmt.Sprintf("ttyd.%s: no credential, command %s", s, clip(firstField(t.get(s, "command")), 40))))
 	}
 	return out, nil
 }
@@ -553,4 +553,13 @@ func checkPBRErrors(sn *snapshot) ([]finding, error) {
 		return []finding{newFinding("pbr-errors", sevMedium, "pbr reports errors: some policies are not in force", "error codes: "+strings.Join(codes, ", "))}, nil
 	}
 	return nil, nil
+}
+
+// firstField is the first whitespace-separated word of s, or "(blank)" when there is none: a
+// quoted UCI value can be all spaces.
+func firstField(s string) string {
+	if f := strings.Fields(s); len(f) > 0 {
+		return f[0]
+	}
+	return "(blank)"
 }

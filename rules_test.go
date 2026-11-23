@@ -337,3 +337,51 @@ func TestToolRulesRefuseThroughTheServerWhateverTheGrant(t *testing.T) {
 		t.Errorf("a refused call ran commands: %s", f.allCalls())
 	}
 }
+
+// One section has several spellings (its name and @type[n]). A rule is judged on the section, not
+// the spelling: renaming the WAN zone under one spelling, opening it, and renaming it back under the
+// other must still be refused, and a path that names a section matches its index (audit 6.7, rules).
+func TestRulesJudgeTheSectionWhateverItsSpelling(t *testing.T) {
+	f := newFakeRouter(t)
+	f.on("uci -q show firewall.@zone[1]", "firewall.cfg03=zone\nfirewall.cfg03.name='wan'")
+	f.on("uci -q get firewall.cfg03", "zone")
+	f.on("uci -q get firewall.cfg03.name", "wan")
+	f.on("uci -q get firewall.@zone[1]", "zone")
+	f.on("uci -q get firewall.@zone[1].name", "wan")
+	if r := refusal(t, f, "c",
+		set("firewall", "@zone[1]", "name", "tmp"),
+		set("firewall", "@zone[1]", "input", "ACCEPT"),
+		set("firewall", "cfg03", "name", "wan")); !strings.Contains(r, "wan_input") {
+		t.Errorf("the WAN zone opened under two spellings got through: %q", r)
+	}
+	f.on("uci -q show network.@interface[1]", "network.wan=interface\nnetwork.wan.proto='dhcp'")
+	rules := loadRules(t, "config rule 'wan_proto'\n\toption path 'network.wan.proto'\n\toption eq 'static'\n")
+	if r := ruleRefusal(context.Background(), rules, "c", uciApplyIn{Changes: []UCIChange{set("network", "@interface[1]", "proto", "static")}}); !strings.Contains(r, "wan_proto") {
+		t.Errorf("a rule on network.wan.proto missed @interface[1]: %q", r)
+	}
+	// A rule written with the index still matches the index spelling.
+	rules = loadRules(t, "config rule 'idx'\n\toption path 'network.@interface[1].proto'\n\toption eq 'static'\n")
+	if r := ruleRefusal(context.Background(), rules, "c", uciApplyIn{Changes: []UCIChange{set("network", "@interface[1]", "proto", "static")}}); !strings.Contains(r, `"idx"`) {
+		t.Errorf("a rule written with the index missed it: %q", r)
+	}
+}
+
+// An index can point at another section once the same call adds or removes a section of that
+// config, so with rules set such a call is refused rather than guessed at.
+func TestRulesRefuseAnIndexMixedWithSectionsAddedOrRemovedInTheSameConfig(t *testing.T) {
+	f := newFakeRouter(t)
+	f.on("uci -q show firewall.@zone[1]", "firewall.cfg03=zone")
+	for _, first := range []UCIChange{
+		{Config: "firewall", Section: "newz", Op: "create", Type: "zone"},
+		{Config: "firewall", Section: "cfg02", Delete: true},
+	} {
+		if r := refusal(t, f, "c", first, set("firewall", "@zone[1]", "input", "ACCEPT")); !strings.Contains(r, "@zone[1]") {
+			t.Errorf("%+v then an index: %q, want a refusal naming the index", first, r)
+		}
+	}
+	// Another config's index is unaffected.
+	f.on("uci -q show network.@interface[0]", "network.lan=interface")
+	if r := refusal(t, f, "c", UCIChange{Config: "firewall", Section: "newz", Op: "create", Type: "zone"}, set("network", "@interface[0]", "mtu", "1400")); r != "" {
+		t.Errorf("an index in another config was refused: %q", r)
+	}
+}

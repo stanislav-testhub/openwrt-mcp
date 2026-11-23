@@ -793,3 +793,29 @@ func TestAWiderRequestReplacesTheNarrowerOnes(t *testing.T) {
 		t.Errorf("want one expire event, got %d", eventsOf(events, "expire"))
 	}
 }
+
+// A client with no grant could hold every in-flight slot with calls waiting for a human, and every
+// other client's calls then failed as busy. One client holds at most a quarter of the slots (at
+// least one); a further held call answers `pending` at once (audit 6.7, slots).
+func TestOneClientCannotHoldEverySlotWithCallsWaitingForApproval(t *testing.T) {
+	setInflight(t, 2, 100*time.Millisecond)
+	s, _ := heldServer(t)
+	grant(t, s, policyFor("c", []string{"ubus_call"}, "system.board"))
+	f := newFakeRouter(t)
+	f.on("ubus call system board", boardJSON)
+	f.on("uci show wireless", "wireless.radio0=wifi-device")
+	x := connectClient(t, s, "x")
+	first := callAsync(t, x, context.Background(), "uci_get", uciGetCall)
+	waitForOpenRequest(t, s)
+	second := callAsync(t, x, context.Background(), "uci_get", map[string]any{"config": "network"})
+	if r := expectResult(t, second, "a second held call from the same client"); !r.isErr || !strings.Contains(r.text, "approve") {
+		t.Errorf("second held call: %+v, want an immediate pending answer naming where to approve", r)
+	}
+	if out, isErr := callText(t, connectClient(t, s, "c"), "ubus_call", boardCall); isErr {
+		t.Errorf("another client's granted call: %q, want it to run", out)
+	}
+	for _, r := range s.openRequests(t) {
+		s.requests.Decide(r.ID, false, "luci", time.Now())
+	}
+	expectResult(t, first, "after the denial")
+}

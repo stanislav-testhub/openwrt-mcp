@@ -85,7 +85,10 @@ user name to the plugin.
 **Optional channels** (off by default, each switch audited): *Pair from LuCI* lets any LuCI write user bind an
 SSH key to the bridge. *Push hook* sends redacted request details to scripts that run as root, so a hook
 you do not control sees them. *Approve in chat* relays the answer through the client, so a client or agent that
-auto-answers prompts would grant itself; it never covers root-shell tools or *Permit all*.
+auto-answers prompts would grant itself; it never covers root-shell tools or *Permit all*, nor a tool the
+client has behind `mfa_tools`. Root-shell here includes the other routes to root code: `ubus_call` on
+`file.exec`, `service.set` or `service.add`, and `managed_file` on `crontab.write`, `crontab.restore`,
+`path.write` or `path.restore` (and globs that cover them).
 
 Limits you must accept:
 
@@ -216,6 +219,9 @@ The second factor does not protect against root.
 - **Binding.** The approval matches client, tool, scope and a hash of the raw arguments, kept in memory; the stored
   hash covers the redacted text and is not used for matching. It is used once (concurrent identical calls consume one),
   expires 5 minutes after the decision, and a changed argument needs a new approval.
+- **The card is the call.** The card shows every argument the approval is bound to: control, format and other
+  invisible characters appear as `\uXXXX` instead of being dropped, and a call whose arguments do not fit the
+  512-byte card is refused before a card opens rather than shown cut.
 - **Answers.** LuCI and `openwrt-mcp approve|deny` act as the router's administrator (already root, 8.1). In chat the
   client relays the answer; for a tool in `mfa_tools` the form carries a TOTP code that reaches the daemon from the
   person and is checked by the `mfa_unlock` limiter, so an agent that answers its own prompts cannot supply it. It proves

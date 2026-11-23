@@ -234,6 +234,22 @@ func TestChatNeverAsksForARootShellTool(t *testing.T) {
 	heldStill(t, s, connectChat(t, s, "c", accept1h), "exec", map[string]any{"argv": []string{"sh", "-c", "id"}}, 0)
 }
 
+// A chat grant is written without mfa_tools: for a tool the owner put behind a second factor for
+// this client, chat must not ask, or the grant would run it with no code (audit 6.7).
+func TestChatNeverAsksForAToolTheClientHasBehindASecondFactor(t *testing.T) {
+	s := chatServer(t, chatOn+policyFor("c", []string{"uci_get"}, "network")+"\tlist mfa_tools 'uci_get'\n")
+	heldStill(t, s, connectChat(t, s, "c", accept1h), "uci_get", map[string]any{"config": "dhcp"}, 0)
+}
+
+func TestChatNeverAsksForARootCodeScopeOfAnotherTool(t *testing.T) {
+	s := chatServer(t, chatOn)
+	heldStill(t, s, connectChat(t, s, "c", accept1h), "managed_file",
+		map[string]any{"kind": "crontab", "action": "write", "content": "* * * * * true\n", "dry_run": true}, 0)
+	s = chatServer(t, chatOn)
+	heldStill(t, s, connectChat(t, s, "c", accept1h), "ubus_call",
+		map[string]any{"object": "service", "method": "set", "args": map[string]any{"name": "x"}}, 0)
+}
+
 // The SDK client validates the enum before answering, so a rogue client is simulated by handing
 // the answer straight to the server: a duration this channel does not offer grants nothing.
 func TestChatRefusesADurationItDoesNotOffer(t *testing.T) {

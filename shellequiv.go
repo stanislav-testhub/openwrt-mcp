@@ -32,10 +32,20 @@ var shellEquivalentPrograms = []string{
 // ubusExecScope is the ubus_call scope that runs a program.
 const ubusExecScope = "file.exec"
 
+// rootCodeScopes are the scopes of other tools that run code of the caller's choosing as root:
+// `ubus call file exec`, procd's service.set/service.add (an instance is any command line), a
+// crontab write, and a managed_file path write (an owner-listed path can be a hotplug or init
+// script). A grant covering one is a root shell by another route (audit 6.7, shellequiv).
+var rootCodeScopes = map[string][]string{
+	"ubus_call":    {ubusExecScope, "service.set", "service.add"},
+	"managed_file": {"crontab.write", "crontab.restore", "path.write", "path.restore"},
+}
+
 // shellEquivalentNames reports what a policy block that grants tools on scopes lets its client
-// run that amounts to a root shell: table entries for exec, and file.exec for ubus_call. A scope
-// is a glob over argv[0] (exec) or object.method (ubus_call); a glob that can match a listed
-// name counts, so `*`, `s*` and `/bin/*` are caught along with `sh`.
+// run that amounts to a root shell: table entries for exec, and rootCodeScopes for the other
+// tools. A scope is a glob over argv[0] (exec), object.method (ubus_call) or kind.action
+// (managed_file); a glob that can match a listed name counts, so `*`, `s*` and `/bin/*` are
+// caught along with `sh`.
 func shellEquivalentNames(tools, scopes []string) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -56,10 +66,15 @@ func shellEquivalentNames(tools, scopes []string) []string {
 			}
 		}
 	}
-	if grants("ubus_call") {
+	for _, tool := range []string{"ubus_call", "managed_file"} { // fixed order: the names are shown
+		if !grants(tool) {
+			continue
+		}
 		for _, g := range scopes {
-			if matchAny([]string{g}, ubusExecScope) {
-				add(ubusExecScope)
+			for _, sc := range rootCodeScopes[tool] {
+				if matchAny([]string{g}, sc) {
+					add(sc)
+				}
 			}
 		}
 	}

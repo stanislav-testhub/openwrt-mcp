@@ -142,7 +142,7 @@ func summariseAdGuardHome(path, text string) (lines []string, port string) {
 	}
 	if boot := y.list("dns.bootstrap_dns"); len(boot) > 0 {
 		for i := range boot {
-			boot[i] = clip(boot[i], 45)
+			boot[i] = clip(upstreamLabel(boot[i]), 45)
 		}
 		lines = append(lines, "bootstrap: "+strings.Join(boot, ", "))
 	}
@@ -180,7 +180,8 @@ func summariseAdGuardHome(path, text string) (lines []string, port string) {
 
 // upstreamLabel keeps what tells upstreams apart (scheme, host, port, and a domain scope in
 // front) and drops what is only ever a secret: user info, the path and query of a DoH URL (a
-// profile id or token), and the body of a DNS stamp.
+// profile id or token), and the body of a DNS stamp. A line can name several upstreams after
+// its scope; each one is reduced (audit 6.7).
 func upstreamLabel(u string) string {
 	u = strings.TrimSpace(u)
 	prefix := ""
@@ -189,20 +190,28 @@ func upstreamLabel(u string) string {
 			prefix, u = u[:i+1], u[i+1:]
 		}
 	}
-	switch {
-	case strings.HasPrefix(u, "sdns://"):
-		u = "sdns://(stamp)"
-	default:
-		if i := strings.Index(u, "://"); i > 0 {
-			scheme, rest := u[:i], u[i+3:]
-			if j := strings.IndexAny(rest, "/?#"); j >= 0 {
-				rest = rest[:j]
-			}
-			if at := strings.LastIndex(rest, "@"); at >= 0 {
-				rest = rest[at+1:]
-			}
-			u = scheme + "://" + rest
-		}
+	parts := strings.Fields(u)
+	for i, p := range parts {
+		parts[i] = upstreamHost(p)
 	}
-	return clip(prefix+u, 80)
+	return clip(prefix+strings.Join(parts, " "), 80)
+}
+
+// upstreamHost reduces one upstream address to its scheme, host and port.
+func upstreamHost(u string) string {
+	if strings.HasPrefix(u, "sdns://") {
+		return "sdns://(stamp)"
+	}
+	i := strings.Index(u, "://")
+	if i <= 0 {
+		return u
+	}
+	scheme, rest := u[:i], u[i+3:]
+	if j := strings.IndexAny(rest, "/?#"); j >= 0 {
+		rest = rest[:j]
+	}
+	if at := strings.LastIndex(rest, "@"); at >= 0 {
+		rest = rest[at+1:]
+	}
+	return scheme + "://" + rest
 }

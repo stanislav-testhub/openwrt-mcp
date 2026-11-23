@@ -703,3 +703,69 @@ func TestThePendingMessageNamesTheCommandOnTheRouter(t *testing.T) {
 		t.Errorf("pending message %q does not give `openwrt-mcp approve %s`", out, req.ID)
 	}
 }
+
+// ---- the card shows every argument the approval is bound to (audit 6.7, card)
+
+// An 8-bit OSC (U+009D) in one argv element and its terminator (U+009C) in a later one used to make
+// the card drop everything in between, while the approval was bound to, and ran, the full argv.
+func TestACallCardEscapesHiddenCharactersInsteadOfDroppingThem(t *testing.T) {
+	rs, _ := newStore(t)
+	argv := []string{"rm", "-f", "/tmp/x\u009d", "/srv/HIDDEN-TARGET", "\u009c", "a‮b", "c​d", "e\U000e0041f"}
+	r, ok := rs.OpenCall(t0, ttl10, "c", "exec", "rm", map[string]any{"argv": argv}, "bind")
+	if !ok {
+		t.Fatal("the call card was not opened")
+	}
+	for _, want := range []string{"HIDDEN-TARGET", `\u009d`, `\u009c`, `\u202e`, `\u200b`, `\U000e0041`} {
+		if !strings.Contains(r.Args, want) {
+			t.Errorf("card %q does not show %q", r.Args, want)
+		}
+	}
+	for _, bad := range []rune{0x9d, 0x9c, 0x202e, 0x200b, 0xe0041} {
+		if strings.ContainsRune(r.Args, bad) {
+			t.Errorf("card %q carries the raw character U+%04X", r.Args, bad)
+		}
+	}
+}
+
+// A literal backslash-u in an argument is not mistaken for an escaped control character.
+func TestACallCardKeepsALiteralBackslashDistinctFromAnEscape(t *testing.T) {
+	rs, _ := newStore(t)
+	lit, _ := rs.OpenCall(t0, ttl10, "c", "exec", "x", map[string]any{"argv": []string{`\u009d`}}, "b1")
+	raw, _ := rs.OpenCall(t0, ttl10, "c", "exec", "x", map[string]any{"argv": []string{"\u009d"}}, "b2")
+	if lit.Args == raw.Args {
+		t.Errorf("a literal %q and a real U+009D show the same card %q", `\u009d`, lit.Args)
+	}
+}
+
+// A call card is never cut: a call whose arguments do not fit is refused before a card is opened.
+func TestACallCardThatDoesNotFitIsNotOpened(t *testing.T) {
+	rs, _ := newStore(t)
+	if _, ok := rs.OpenCall(t0, ttl10, "c", "exec", "x", map[string]any{"argv": []string{strings.Repeat("a", 600), "TAIL"}}, "b"); ok {
+		t.Error("a call card longer than the cap was opened (it would be cut and hide the tail)")
+	}
+}
+
+func TestAnApproveCallWithArgumentsTooLongToShowIsRefusedWithItsOwnReason(t *testing.T) {
+	fastPoll(t)
+	f := newFakeRouter(t)
+	f.on("rm", "")
+	s := testServer(t, "\toption request_wait '0'\n"+policyFor("c", []string{"exec"}, "rm")+"\tlist approve_tools 'exec'\n")
+	out, isErr := callText(t, connectClient(t, s, "c"), "exec", map[string]any{"argv": []string{"rm", strings.Repeat("a", 600), "TAIL"}})
+	if !isErr || !strings.Contains(out, "too long") || strings.Contains(out, "too many requests") {
+		t.Fatalf("long approve call: %q (err %v), want a refusal that says the arguments are too long", out, isErr)
+	}
+	if n := len(s.requests.List(time.Now())); n != 0 || f.ran("rm") {
+		t.Errorf("a call too long to show opened %d request(s), ran %v", n, f.ran("rm"))
+	}
+}
+
+// The chat prompt never cuts or re-cleans the arguments, however long the head is.
+func TestTheCallPromptCarriesTheWholeCardText(t *testing.T) {
+	args := `{"argv":["` + strings.Repeat("a", requestArgsMax-20) + `","TAIL"]}`
+	long := strings.Repeat("n", 200)
+	res := callPrompt(Request{ID: "r1", Client: long, Tool: "exec", Scope: long, Args: args}, false)
+	m := res.InputRequests[callInputKey].(*mcp.ElicitParams).Message
+	if !strings.HasSuffix(m, args) {
+		t.Errorf("chat prompt does not end in the full card text: ...%q", m[max(0, len(m)-60):])
+	}
+}

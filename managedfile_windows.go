@@ -2,4 +2,6 @@
 
 package main
 
-func copyOwner(src, dst string) {}
+import "os"
+
+func copyOwner(src string, dst *os.File) {}

@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -194,7 +196,8 @@ func pruneUbusJSON(out string) string {
 	return res
 }
 
-// mfaGate returns a refusal, or "" if the call may proceed. Named rather than inlined in the
+// mfaGate returns a refusal, or "" if the call may proceed. p is the policy that demands the
+// factor (Config.mfaPolicy), nil when none does. Named rather than inlined in the
 // tool wrapper so a test can drive it: a second factor that is never actually consulted is
 // exactly the kind of control that looks present and protects nothing.
 func (s *Server) mfaGate(p *Policy, client, tool string, now time.Time) string {
@@ -285,6 +288,18 @@ var ungatedTools = map[string]bool{"ubus_list": true, "mfa_unlock": true, "reque
 // scopeOf derives the policy scope strings from the typed input; fn does the work and
 // returns (output, summary, error). Neither can bypass the gate: authorisation happens
 // in this wrapper, before fn is ever called.
+// runTool calls a tool handler and turns a panic into an ordinary error, so one bad value fails
+// that call (audited, masked, like any error) instead of ending the daemon every client shares.
+func runTool[In any](ctx context.Context, name string, fn func(context.Context, In) (string, string, error), in In) (out, summary string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("openwrt-mcp: %s panicked: %v\n%s", name, r, debug.Stack())
+			out, summary, err = "", "", fmt.Errorf("internal error in %s: %v; the call failed, the daemon keeps running", name, r)
+		}
+	}()
+	return fn(ctx, in)
+}
+
 func addTool[In any](s *Server, srv *mcp.Server, client, name, desc string, ann *mcp.ToolAnnotations,
 	scopeOf func(In) []string,
 	fn func(context.Context, In) (string, string, error),
@@ -356,7 +371,7 @@ func addTool[In any](s *Server, srv *mcp.Server, client, name, desc string, ann 
 				}
 				// Second factor, checked after authorisation so an unauthorised caller
 				// learns nothing about which tools are MFA-gated.
-				if r := s.mfaGate(p, client, name, now); r != "" && !g.mfaDone {
+				if r := s.mfaGate(s.cfg().mfaPolicy(client, name, scopes, now), client, name, now); r != "" && !g.mfaDone {
 					return finish(errResultCoded(r, codeLine(codeMFARequired)), OutcomeDenied, "", r)
 				}
 			}
@@ -374,7 +389,7 @@ func addTool[In any](s *Server, srv *mcp.Server, client, name, desc string, ann 
 
 			stopProgress := startProgress(callCtx, req, name, in)
 			callCtx, sink := withSink(callCtx)
-			out, summary, err := fn(callCtx, in)
+			out, summary, err := runTool(callCtx, name, fn, in)
 			stopProgress()
 			if err != nil {
 				switch {

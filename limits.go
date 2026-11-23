@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -45,6 +46,40 @@ var (
 // router is exactly when a pending change needs one of them; mfa_unlock is how the other tools
 // are unlocked at all. All three are quick.
 var slotExempt = map[string]bool{"uci_confirm": true, "uci_rollback": true, "mfa_unlock": true, "request_access": true}
+
+// maxHoldsPerClient is how many slots one client may hold with calls waiting for a human's
+// answer: a quarter of them, at least one.
+func maxHoldsPerClient(slots int) int { return max(1, slots/4) }
+
+// holdSlot is acquireSlot for a call held for approval. One client holds at most
+// maxHoldsPerClient slots that way, so a client with no grant cannot hold every slot and make
+// every other client's calls fail as busy (audit 6.7). ok is false when the client is at that
+// limit: the caller answers `pending` at once, as it does with waiting off.
+func (s *Server) holdSlot(ctx context.Context, client string) (release func(), refusal string, ok bool) {
+	s.holdMu.Lock()
+	if s.holds == nil {
+		s.holds = map[string]int{}
+	}
+	if s.holds[client] >= maxHoldsPerClient(cap(s.slots)) {
+		s.holdMu.Unlock()
+		return nil, "", false
+	}
+	s.holds[client]++
+	s.holdMu.Unlock()
+	unhold := func() {
+		s.holdMu.Lock()
+		if s.holds[client]--; s.holds[client] <= 0 {
+			delete(s.holds, client)
+		}
+		s.holdMu.Unlock()
+	}
+	free, refusal := s.acquireSlot(ctx)
+	if free == nil {
+		unhold()
+		return nil, refusal, true
+	}
+	return sync.OnceFunc(func() { free(); unhold() }), "", true
+}
 
 // acquireSlot takes one of the server's slots, waiting up to inflightWait. It returns the function
 // that gives the slot back, or a refusal text when none came free (or the caller gave up first).

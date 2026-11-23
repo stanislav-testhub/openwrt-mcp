@@ -287,7 +287,7 @@ func rpcdSettings(env rpcdEnv, raw json.RawMessage) (any, error) {
 // ---------------------------------------------------------------- deciding
 
 func rpcdAudit(cfg *Config, env rpcdEnv, tool, client, scope, summary string) {
-	NewAuditor(cfg.AuditPath, cfg.AuditMaxMB).Record(AuditEvent{Time: env.time().UTC().Format(time.RFC3339),
+	auditorFor(cfg).Record(AuditEvent{Time: env.time().UTC().Format(time.RFC3339),
 		Client: "<" + rpcdActor + ">", Tool: tool, Scope: scope, Outcome: OutcomeOK, Summary: summary})
 }
 

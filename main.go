@@ -209,7 +209,7 @@ func main() {
 		n, err := removeExpired(*configPath, time.Now().Add(-age), func(*Policy) bool { return true })
 		must(err)
 		if n > 0 {
-			NewAuditor(cfg.AuditPath, cfg.AuditMaxMB).Record(AuditEvent{Time: nowISO(), Client: "<cli>", Tool: "prune",
+			auditorFor(cfg).Record(AuditEvent{Time: nowISO(), Client: "<cli>", Tool: "prune",
 				Outcome: OutcomeOK, Summary: fmt.Sprintf("removed %d expired grant(s), --older-than %s", n, *olderThan)})
 		}
 		fmt.Printf("removed %d expired grant(s)\n", n)
@@ -409,7 +409,7 @@ func auditCLI(configPath, tool, scope, summary string) {
 	if err != nil {
 		return
 	}
-	NewAuditor(cfg.AuditPath, cfg.AuditMaxMB).Record(AuditEvent{Time: nowISO(), Client: "<cli>", Tool: tool, Scope: scope,
+	auditorFor(cfg).Record(AuditEvent{Time: nowISO(), Client: "<cli>", Tool: tool, Scope: scope,
 		Outcome: OutcomeOK, Summary: summary})
 }
 

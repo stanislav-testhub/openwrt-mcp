@@ -1030,12 +1030,15 @@ func TestSystemStatusReportsEverySectionFromTheRawData(t *testing.T) {
 		"radio2 DOWN",
 		"uncommitted uci changes (not ours):",
 		"dhcp.pi=host",
-		"uci_apply awaiting confirmation: tok123",
+		"uci_apply awaiting confirmation: token held by c (network by c,", // never the token itself (6.7)
 		"1 .apk-new config file(s)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "tok123") {
+		t.Error("system_status shows a pending apply's token to every client")
 	}
 	if strings.Contains(out, "nothing\n") {
 		t.Error("said nothing was outstanding while listing three things")

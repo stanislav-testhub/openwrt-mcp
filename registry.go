@@ -152,13 +152,15 @@ func (s *Server) newServerForClient(client string) *mcp.Server {
 		"Make a pending uci_apply (or pkg_config_resolve use_new) permanent. Only after verifying the router is "+
 			"reachable and behaving; doing nothing is the safe default -- the change reverts.",
 		annIdem, noScope[uciTokenIn],
-		func(ctx context.Context, in uciTokenIn) (string, string, error) { return s.uciConfirm(ctx, in.Token) })
+		func(ctx context.Context, in uciTokenIn) (string, string, error) {
+			return s.uciConfirmFor(ctx, client, in.Token)
+		})
 
 	addTool(s, srv, client, "uci_rollback",
 		"Undo a pending uci_apply right now instead of waiting for its timer.",
 		annIdem, noScope[uciTokenIn],
 		func(ctx context.Context, in uciTokenIn) (string, string, error) {
-			return s.uciRollbackNow(ctx, in.Token)
+			return s.uciRollbackFor(ctx, client, in.Token)
 		})
 
 	// ---- services

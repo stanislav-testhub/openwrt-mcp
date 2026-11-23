@@ -310,3 +310,15 @@ func TestDoctorFlagsAWatchcatThatRebootsOnAShortOutage(t *testing.T) {
 		}
 	}
 }
+
+// A whitespace-only command survives the UCI parser inside quotes; indexing its first field
+// crashed the daemon on every audit call (audit 6.7, panic).
+func TestAuditSurvivesAWhitespaceTtydCommand(t *testing.T) {
+	f, root := wave1Router(t)
+	installAddonConfig(t, root, "ttyd")
+	f.on("uci -q show ttyd", "ttyd.a=ttyd\nttyd.a.command=' '\n")
+	r := auditFindings(context.Background())
+	if x := r.byID("ttyd-open"); x == nil {
+		t.Error("an enabled ttyd with no login and a blank command is not flagged")
+	}
+}

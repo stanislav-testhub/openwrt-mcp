@@ -444,3 +444,37 @@ func TestEnrolLabelsTheDevice(t *testing.T) {
 		t.Errorf("client name missing: %q", uri3)
 	}
 }
+
+// A second factor is a restriction like per-call approval: a call needs it when any live policy of
+// the client that grants the tool and covers one of its scopes lists the tool in mfa_tools,
+// whatever order the policies are in. Adding a scope that a plain policy covers used to charge the
+// call to that policy and skip the code (audit 6.7, MFA union charge).
+func TestMixingScopesFromAPlainPolicyDoesNotSkipAnotherPolicysSecondFactor(t *testing.T) {
+	plain := policyFor("c", []string{"uci_apply"}, "system.*")
+	gated := policyFor("c", []string{"uci_apply"}, "network.*") + "\tlist mfa_tools 'uci_apply'\n"
+	netOnly := []any{map[string]any{"config": "network", "section": "lan", "option": "ipaddr", "value": "10.9.9.1"}}
+	mixed := []any{map[string]any{"config": "system", "section": "cfg01e48a", "option": "hostname", "value": "x"}, netOnly[0]}
+	sysOnly := mixed[:1]
+	for _, order := range []string{plain + gated, gated + plain} {
+		f := newFakeRouter(t)
+		f.on("uci", "ok")
+		f.on("uci changes", "")
+		root := withFixtureRoot(t)
+		writeFixture(t, root, "etc/config/system", "config system 'cfg01e48a'\n\toption hostname 'r'\n")
+		writeFixture(t, root, "etc/config/network", "config interface 'lan'\n\toption ipaddr '192.168.1.1'\n")
+		s := testServer(t, order)
+		cs := connectClient(t, s, "c")
+		for name, changes := range map[string][]any{"network only": netOnly, "system+network": mixed} {
+			out, isErr := callText(t, cs, "uci_apply", map[string]any{"dry_run": true, "changes": changes})
+			if !isErr || !strings.Contains(out, "second factor") {
+				t.Errorf("%s: %q (err %v), want a second-factor refusal", name, out, isErr)
+			}
+		}
+		if f.ran("uci set network") {
+			t.Error("a network change ran without the second factor")
+		}
+		if out, isErr := callText(t, cs, "uci_apply", map[string]any{"dry_run": true, "changes": sysOnly}); isErr && strings.Contains(out, "second factor") {
+			t.Errorf("a system-only call that no gated policy covers asked for a code: %q", out)
+		}
+	}
+}

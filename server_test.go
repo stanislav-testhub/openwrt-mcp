@@ -709,7 +709,7 @@ func TestAuditRecordsStayWholeLinesUnderContention(t *testing.T) {
 
 // ---------------------------------------------------------------- policy hot reload
 
-func TestConfigReloadFailsSafeOnABrokenFileAndFollowsLaterEdits(t *testing.T) {
+func TestConfigReloadFailsClosedOnABrokenFileAndFollowsLaterEdits(t *testing.T) {
 	s := testServer(t, policyFor("c", []string{"logread"}, "*"))
 	touch := func(body string, n int) {
 		t.Helper()
@@ -732,11 +732,12 @@ func TestConfigReloadFailsSafeOnABrokenFileAndFollowsLaterEdits(t *testing.T) {
 	if !allowed() {
 		t.Fatal("precondition: the grant should apply")
 	}
-	// A policy with no client does not parse. Keeping the old grants is the safe reading of an
-	// operator's typo mid-edit; so is NOT silently dropping them (that would look like a bug).
+	// A policy with no client does not parse. Keeping the old grants would keep one the operator
+	// has just revoked in the same edit (audit 6.7), so nothing is granted until the file is fixed,
+	// and the refusal says why.
 	touch(header+"config policy\n\tlist tools 'logread'\n", 1)
-	if !allowed() {
-		t.Error("a syntax error in the policy file dropped working grants")
+	if ok, why := s.cfg().Authorise("c", "logread", nil, time.Now()); ok || !strings.Contains(why, "does not load") {
+		t.Errorf("a broken policy file: allowed=%v %q, want a refusal that names the broken file", ok, why)
 	}
 	// A valid edit that removes the grant takes effect without a restart.
 	touch(header, 2)
@@ -747,6 +748,36 @@ func TestConfigReloadFailsSafeOnABrokenFileAndFollowsLaterEdits(t *testing.T) {
 	touch(header+policyFor("c", []string{"logread"}, "*"), 3)
 	if !allowed() {
 		t.Error("a later valid edit was not picked up")
+	}
+}
+
+func TestADeletedPolicyOrTokenFileTakesEffectWithoutARestart(t *testing.T) {
+	s := testServer(t, policyFor("c", []string{"logread"}, "*"))
+	if ok, _ := s.cfg().Authorise("c", "logread", nil, time.Now()); !ok {
+		t.Fatal("precondition: the grant should apply")
+	}
+	if err := os.Remove(s.configPath); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.cfg().Authorise("c", "logread", nil, time.Now()); ok {
+		t.Error("a grant outlived its deleted policy file")
+	}
+	ts, err := LoadTokens(filepath.Join(t.TempDir(), "tokens"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := ts.Mint("c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ts.Resolve(raw); !ok {
+		t.Fatal("precondition: the paired token should resolve")
+	}
+	if err := os.Remove(ts.path); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ts.Resolve(raw); ok {
+		t.Error("a token outlived its deleted token file")
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -104,5 +105,38 @@ func TestTruncateKeepsUTF8Valid(t *testing.T) {
 		if len(strings.TrimSuffix(got, "…")) > n {
 			t.Errorf("truncate(.., %d) kept %d bytes", n, len(strings.TrimSuffix(got, "…")))
 		}
+	}
+}
+
+// The audit log, a request card (and so the push payload and chat prompt built from it) must hide
+// what the output masker hides: a wireless `key`, an option the owner named in redact_extra, an
+// exec argv element 'pkg.section.key=x' or '--password x', and a summary that echoes `uci set`
+// (audit 6.7, audit redaction).
+func TestTheAuditLogAndRequestCardsHideWhatTheOutputMaskerHides(t *testing.T) {
+	s := testServer(t, "\toption redact_extra 'pin'\n"+policyFor("c", []string{"uci_get"}, "network"))
+	args := map[string]any{
+		"values":  map[string]any{"key": "SECRET-1", "pin": "SECRET-2", "ssid": "Home"},
+		"changes": []any{map[string]any{"option": "pin", "value": "SECRET-3"}},
+		"argv":    []any{"uci", "set", "wireless.default_radio0.key=SECRET-4", "--password", "SECRET-5"},
+	}
+	s.audit.Record(AuditEvent{Time: nowISO(), Client: "c", Tool: "exec", Args: args, Outcome: OutcomeOK,
+		Summary: "ran uci set wireless.default_radio0.key=SECRET-6"})
+	b, _ := os.ReadFile(s.cfg().AuditPath)
+	r, ok := s.requests.Open(time.Now(), ttl10, "c", "exec", "uci", args)
+	if !ok {
+		t.Fatal("no request")
+	}
+	for where, text := range map[string]string{"audit log": string(b), "request card": r.Args} {
+		for _, secret := range []string{"SECRET-1", "SECRET-2", "SECRET-3", "SECRET-4", "SECRET-5", "SECRET-6"} {
+			if strings.Contains(text, secret) {
+				t.Errorf("the %s holds %s:\n%s", where, secret, text)
+			}
+		}
+		if !strings.Contains(text, "Home") {
+			t.Errorf("the %s lost a plain value:\n%s", where, text)
+		}
+	}
+	if args["values"].(map[string]any)["key"] != "SECRET-1" {
+		t.Error("redaction changed the live call input")
 	}
 }

@@ -50,9 +50,10 @@ func supportsElicitation(sess *mcp.ServerSession) bool {
 
 // chatBlocks is what an accepted prompt would grant, or nil when the request is not one to ask
 // about in chat: the channel is off for this client, the client cannot be asked, the scope cannot
-// be named exactly, or the tool is a root shell.
+// be named exactly, the tool is a root shell, or the owner put the tool behind a second factor for
+// this client (a chat grant carries no mfa_tools, so it would run the tool without a code).
 func chatBlocks(cfg *Config, sess *mcp.ServerSession, r Request) []presetPolicy {
-	if !chatClientOn(cfg, r.Client) || !supportsElicitation(sess) {
+	if !chatClientOn(cfg, r.Client) || !supportsElicitation(sess) || cfg.mfaForTool(r.Client, r.Tool, time.Now()) {
 		return nil
 	}
 	blocks, err := planGrant(r, "exact")

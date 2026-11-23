@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path"
@@ -36,32 +37,28 @@ func isSecretOption(name string) bool {
 	return isSecretKey(name) || reSecretOption.MatchString(name)
 }
 
-func redact(v any) any {
-	switch t := v.(type) {
-	case map[string]any:
-		// A uci_apply change names the option in one field and carries its value in another:
-		// {"option":"key","value":"<wifi password>"}. Redacting by field name alone would log
-		// that password, so a secret-named option hides the value that goes with it.
-		secretOption := valueIsSecret(t, false, isSecretOption)
-		out := make(map[string]any, len(t))
-		for k, val := range t {
-			switch {
-			case isSecretKey(k), secretOption && (k == "value" || k == "values"):
-				out[k] = redacted
-			default:
-				out[k] = redact(val)
-			}
-		}
-		return out
-	case []any:
-		out := make([]any, len(t))
-		for i, val := range t {
-			out[i] = redact(val)
-		}
-		return out
-	default:
-		return v
+// redact masks a call's arguments for the audit log and a request card (and so the push payload
+// and chat prompt made from it) with the output masker's rule, extra names included: what the log
+// holds never shows a secret a tool result would hide (audit 6.7). It works on a copy, since v is
+// the live call input, and an argument that cannot be copied is not logged at all.
+func redact(v any) any { return redactWith(v, nil) }
+
+func redactWith(v any, extra []string) any {
+	if v == nil {
+		return nil
 	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return redacted
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var c any
+	if dec.Decode(&c) != nil {
+		return redacted
+	}
+	m := &jsonMasker{extra: extra}
+	return m.walk(c)
 }
 
 // valueIsSecret says whether the "value"/"values" fields of t hold a secret: the request named a
@@ -109,15 +106,32 @@ type Auditor struct {
 	mu    sync.Mutex
 	path  string
 	maxMB int
+	extra func() []string // the owner's redact_extra names, as the config has them now; nil: none
+}
+
+func (a *Auditor) extraNames() []string {
+	if a.extra == nil {
+		return nil
+	}
+	return a.extra()
 }
 
 func NewAuditor(p string, maxMB int) *Auditor { return &Auditor{path: p, maxMB: maxMB} }
 
+// auditorFor is the auditor of a loaded config, its redact_extra names included: the CLI and the
+// rpcd plugin record with it.
+func auditorFor(cfg *Config) *Auditor {
+	a := NewAuditor(cfg.AuditPath, cfg.AuditMaxMB)
+	a.extra = func() []string { return cfg.RedactExtra }
+	return a
+}
+
 // Record never returns an error and never blocks the request path on failure:
 // auditing must not be able to break the thing it is auditing.
 func (a *Auditor) Record(e AuditEvent) {
+	extra := a.extraNames()
 	if e.Args != nil {
-		e.Args = redact(e.Args)
+		e.Args = redactWith(e.Args, extra)
 		// A TOTP code is a credential for the next 90 seconds and the only secret mfa_unlock
 		// takes. It is masked here, for that tool, because "code" is too common a name to hide
 		// in every tool's arguments.
@@ -129,8 +143,8 @@ func (a *Auditor) Record(e AuditEvent) {
 	}
 	// Summaries and errors can carry router output; the log holds no control characters, so a
 	// terminal that tails it is safe too.
-	e.Summary = truncate(sanitizeText(e.Summary), 240)
-	e.Error = truncate(sanitizeText(e.Error), 240)
+	e.Summary = truncate(sanitizeText(maskUCIText(e.Summary, extra)), 240)
+	e.Error = truncate(sanitizeText(maskUCIText(e.Error, extra)), 240)
 	line, err := json.Marshal(e)
 	if err != nil {
 		return

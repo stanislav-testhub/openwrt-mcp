@@ -327,16 +327,54 @@ func ruleRefusal(ctx context.Context, rules []*argRule, client string, in any) s
 	if !ok {
 		return ""
 	}
+	// One section has several spellings: its name and @type[n]. Rules judge the section, so each
+	// change is keyed on the name the index resolves to in the live config (audit 6.7). An index is
+	// only stable while no section of its config is added or removed, so a call that does both is
+	// refused rather than guessed at.
+	changed := map[string]bool{} // configs whose sections this call adds or removes
+	for _, c := range apply.Changes {
+		if op := c.op(); op == opCreate || (op == opDelete && c.Option == "") {
+			changed[c.Config] = true
+		}
+	}
+	for _, c := range apply.Changes {
+		if strings.HasPrefix(c.Section, "@") && changed[c.Config] {
+			return fmt.Sprintf("denied: %s.%s is an index, and this call also adds or removes a %s section, which can move it; "+
+				"the argument rules cannot tell which section it means. Name the section (uci_get shows it), or split the call",
+				c.Config, c.Section, c.Config)
+		}
+	}
+	names := map[string]string{}
+	canon := func(config, section string) string {
+		if !strings.HasPrefix(section, "@") {
+			return section
+		}
+		ref := config + "." + section
+		if n, ok := names[ref]; ok {
+			return n
+		}
+		n := section
+		if out, err := run(ctx, defaultCmdTimeout, "uci", "-q", "show", ref); err == nil {
+			first, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+			if key, _, ok := strings.Cut(first, "="); ok && strings.HasPrefix(key, config+".") && !strings.Contains(key[len(config)+1:], ".") {
+				n = key[len(config)+1:]
+			}
+		}
+		names[ref] = n
+		return n
+	}
 	staged := map[string]string{} // config.section.option -> last value set in this call
 	for _, c := range apply.Changes {
+		sec := canon(c.Config, c.Section)
 		switch c.op() {
 		case opSet:
-			staged[uciKey(c)] = c.Value
+			staged[c.Config+"."+sec+"."+c.Option] = c.Value
 		case opCreate:
-			staged[c.Config+"."+c.Section+".@type"] = c.Type
+			staged[c.Config+"."+sec+".@type"] = c.Type
 		}
 	}
 	look := func(config, section, key string) string {
+		section = canon(config, section)
 		if v, ok := staged[config+"."+section+"."+key]; ok {
 			return v
 		}
@@ -351,9 +389,17 @@ func ruleRefusal(ctx context.Context, rules []*argRule, client string, in any) s
 		return strings.TrimSpace(out)
 	}
 	for _, c := range apply.Changes {
+		named := c
+		named.Section = canon(c.Config, c.Section)
 		for _, r := range rules {
-			if why := r.refuses(client, c, look); why != "" {
+			// A rule path may name the section either way: judge both spellings.
+			if why := r.refuses(client, named, look); why != "" {
 				return why
+			}
+			if named.Section != c.Section {
+				if why := r.refuses(client, c, look); why != "" {
+					return why
+				}
 			}
 		}
 	}

@@ -205,7 +205,7 @@ func summariseCapture(out, iface, filter string, sec int) string {
 		rest := m[3]
 		length := 0
 		if i := strings.LastIndex(rest, "length "); i >= 0 {
-			length, _ = strconv.Atoi(strings.Fields(rest[i+7:] + " ")[0])
+			length, _ = strconv.Atoi(firstField(rest[i+7:])) // a line can end in "length "
 		}
 		pair := reCapPair.FindStringSubmatch(rest)
 		switch {

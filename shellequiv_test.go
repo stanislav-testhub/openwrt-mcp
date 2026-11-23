@@ -172,3 +172,37 @@ func TestDenyShellExecIsAGateWhateverTheGrant(t *testing.T) {
 		}
 	}
 }
+
+// A crontab write, procd's service.set/add and a managed path write run code of the caller's
+// choosing as root: the chat and LuCI-confirm gates must treat them as a root shell (audit 6.7).
+func TestRootCodeScopesOfOtherToolsAreShellEquivalent(t *testing.T) {
+	for _, c := range []struct {
+		tool, scope, want string
+	}{
+		{"ubus_call", "service.set", "service.set"}, {"ubus_call", "service.add", "service.add"},
+		{"ubus_call", "service.*", "service.set"}, {"ubus_call", "s*", "service.set"},
+		{"managed_file", "crontab.write", "crontab.write"}, {"managed_file", "crontab.restore", "crontab.restore"},
+		{"managed_file", "crontab.*", "crontab.write"}, {"managed_file", "*", "crontab.write"},
+		{"managed_file", "path.write", "path.write"}, {"managed_file", "*.write", "path.write"},
+	} {
+		if hit := shellEquivalentNames([]string{c.tool}, []string{c.scope}); !contains(hit, c.want) {
+			t.Errorf("%s on %q: reported %v, want %s", c.tool, c.scope, hit, c.want)
+		}
+	}
+	for _, c := range []struct{ tool, scope string }{
+		{"ubus_call", "service.list"}, {"managed_file", "crontab.read"}, {"managed_file", "dnsmasq.write"},
+		{"managed_file", "*.read"}, {"managed_file", "hosts.*"}, {"service_control", "*"},
+	} {
+		if hit := shellEquivalentNames([]string{c.tool}, []string{c.scope}); len(hit) != 0 {
+			t.Errorf("%s on %q cannot run code but was reported as %v", c.tool, c.scope, hit)
+		}
+	}
+	// No preset reaches one of them: presets are granted without the confirmation.
+	for name, blocks := range presets {
+		for _, b := range blocks {
+			if hit := shellEquivalentNames(b.tools, b.scopes); len(hit) != 0 {
+				t.Errorf("preset %s block %v is shell-equivalent: %v", name, b.tools, hit)
+			}
+		}
+	}
+}

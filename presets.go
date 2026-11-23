@@ -110,8 +110,9 @@ func removePoliciesWhere(configPath string, drop func(uciSection) bool) (int, er
 	})
 }
 
-// removeToolsFromPolicies takes the named tools out of every block of one client, keeping each
-// block's scopes, expiry and enabled flag, and drops a block that is left with no tool. It returns
+// removeToolsFromPolicies takes the named tools out of every block of one client, with any
+// mfa_tools or approve_tools entry naming them, keeping each block's scopes, expiry and enabled
+// flag, and drops a block that is left with no tool. It returns
 // how many tools were removed.
 func removeToolsFromPolicies(configPath, client string, tools []string) (int, error) {
 	removed := 0
@@ -134,7 +135,9 @@ func removeToolsFromPolicies(configPath, client string, tools []string) (int, er
 		}
 		var kept []string
 		for _, l := range lines {
-			if f, ok := splitUCI(l); ok && len(f) > 2 && f[0] == "list" && f[1] == "tools" && slices.Contains(gone, f[2]) {
+			// mfa_tools and approve_tools may only name granted tools: one left naming a removed
+			// tool would make the whole file fail to load (audit 6.7).
+			if f, ok := splitUCI(l); ok && len(f) > 2 && f[0] == "list" && (f[1] == "tools" || f[1] == "mfa_tools" || f[1] == "approve_tools") && slices.Contains(gone, f[2]) {
 				continue
 			}
 			kept = append(kept, l)
@@ -190,6 +193,14 @@ func rewritePolicyBlocks(configPath string, edit func(uciSection, []string) ([]s
 	tmp := configPath + ".tmp"
 	if err := writeSynced(tmp, []byte(strings.Join(out, "\n")+"\n"), 0o600); err != nil {
 		return 0, err
+	}
+	// Never turn a file that loads into one that does not: the daemon would then grant nothing,
+	// and the operator's change would look applied while it broke every grant.
+	if _, oldErr := LoadConfig(configPath); oldErr == nil {
+		if _, newErr := LoadConfig(tmp); newErr != nil {
+			os.Remove(tmp)
+			return 0, fmt.Errorf("not written: the result would not load: %w", newErr)
+		}
 	}
 	return n, os.Rename(tmp, configPath)
 }

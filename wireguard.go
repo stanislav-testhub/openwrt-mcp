@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	qrcode "github.com/skip2/go-qrcode"
 )
@@ -455,9 +456,25 @@ func (s *Server) wgNewClient(ctx context.Context, client string, in wgNewClientI
 	if name == "" || strings.ContainsAny(name, "\x00\n\r'") {
 		return "", "", invalid("a plain name is required")
 	}
+	// dns and allowed_ips land in a line-oriented config that the operator imports on a device:
+	// each is rebuilt from parsed elements, so no value can add a directive or a section (audit 6.7).
+	var err error
+	if in.DNS != "" {
+		if in.DNS, err = cleanWGList("dns", in.DNS, validWGDNS); err != nil {
+			return "", "", err
+		}
+	}
+	if in.AllowedIPs != "" {
+		if in.AllowedIPs, err = cleanWGList("allowed_ips", in.AllowedIPs, func(e string) bool {
+			_, perr := netip.ParsePrefix(e)
+			return perr == nil
+		}); err != nil {
+			return "", "", err
+		}
+	}
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
-	if err := s.preflight(ctx, []string{"network"}, uciApplyIn{}); err != nil {
+	if err := s.preflight(ctx, client, []string{"network"}, uciApplyIn{}); err != nil {
 		return "", "", err
 	}
 	_, srv, peers, err := loadWG(ctx, in.Iface)
@@ -694,6 +711,44 @@ func wgEndpoint(ctx context.Context) (string, string, error) {
 	return best, warn, nil
 }
 
+// cleanWGList parses a comma-separated list and rebuilds it from its elements, each checked by ok.
+func cleanWGList(field, v string, ok func(string) bool) (string, error) {
+	if strings.IndexFunc(v, unicode.IsControl) >= 0 {
+		return "", invalid("bad %s: a control character (a newline would start another line of the config)", field)
+	}
+	var out []string
+	for _, e := range strings.Split(v, ",") {
+		e = strings.TrimSpace(e)
+		if !ok(e) {
+			return "", invalid("bad %s element %q: want a comma-separated list of %s", field, e,
+				map[string]string{"dns": "IP addresses or domain names", "allowed_ips": "CIDR prefixes such as 10.0.0.0/8"}[field])
+		}
+		out = append(out, e)
+	}
+	return strings.Join(out, ", "), nil
+}
+
+// validWGDNS accepts what wg-quick takes in DNS: an IP address, or a search domain.
+func validWGDNS(e string) bool {
+	if _, err := netip.ParseAddr(e); err == nil {
+		return true
+	}
+	if e == "" || len(e) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(strings.TrimSuffix(e, "."), ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func validEndpoint(s string) error {
 	if strings.TrimSpace(s) == "" || strings.ContainsAny(s, " \t\n\r'\"") {
 		return invalid("bad endpoint %q", s)
@@ -729,7 +784,7 @@ func (s *Server) wgRemoveClient(ctx context.Context, client string, in wgRemoveI
 	}
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
-	if err := s.preflight(ctx, []string{"network"}, uciApplyIn{}); err != nil {
+	if err := s.preflight(ctx, client, []string{"network"}, uciApplyIn{}); err != nil {
 		return "", "", err
 	}
 	_, srv, peers, err := loadWG(ctx, in.Iface)

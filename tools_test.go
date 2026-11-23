@@ -242,3 +242,15 @@ func TestTextResultLeavesNormalOutputAlone(t *testing.T) {
 		t.Errorf("normal output altered: %q", got)
 	}
 }
+
+// A panic in a tool handler fails that call, not the shared daemon (audit 6.7: no recover()).
+func TestAPanickingToolFailsTheCallAndTheDaemonKeepsServing(t *testing.T) {
+	out, _, err := runTool(context.Background(), "boom", func(context.Context, struct{}) (string, string, error) {
+		var m map[string]int
+		m["x"] = 1 // nil map write
+		return "never", "", nil
+	}, struct{}{})
+	if err == nil || out != "" || !strings.Contains(err.Error(), "internal error in boom") {
+		t.Errorf("a panic gave out=%q err=%v, want an internal error", out, err)
+	}
+}

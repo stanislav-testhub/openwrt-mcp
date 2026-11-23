@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -94,7 +96,8 @@ type RequestStore struct {
 	mu    sync.Mutex
 	path  string
 	sink  func(AuditEvent)
-	onNew func(Request) // called for each newly opened request, with the lock held: it must not block
+	extra func() []string // the owner's redact_extra names for the card text; nil: none
+	onNew func(Request)   // called for each newly opened request, with the lock held: it must not block
 	byID  map[string]*Request
 	made  map[string][]time.Time // creation times per client, for the rate limit
 	byKey map[string]string      // client|tool|scope -> id of the open request
@@ -163,7 +166,17 @@ func (rs *RequestStore) open(now time.Time, ttl time.Duration, client, tool, sco
 	}
 	rs.made[client] = append(recent, now)
 
-	text, hash := requestArgs(args)
+	var extra []string
+	if rs.extra != nil {
+		extra = rs.extra()
+	}
+	text, hash := requestArgs(args, extra)
+	if kind == kindCall {
+		var fits bool
+		if text, hash, fits = callCardArgs(args, extra); !fits {
+			return Request{}, false // never a cut call card; awaitCallApproval refuses first with its own reason
+		}
+	}
 	r := &Request{ID: newRequestID(rs.byID), Kind: kind, Client: client, Tool: tool, Scope: scope, Args: text, ArgsHash: hash,
 		Created: now, Expires: now.Add(ttl), LastSeen: now, State: reqOpen, bind: bind}
 	rs.byID[r.ID] = r
@@ -453,17 +466,56 @@ func lockMirror(path string) (unlock func(), err error) {
 }
 
 // requestArgs renders the arguments the way the audit log holds them (redacted), capped, and
-// hashes that same text, so the hash never lets a guessed secret be checked.
-func requestArgs(args any) (string, string) {
+// hashes that same text, so the hash never lets a guessed secret be checked. A grant request shows
+// them for context only; a call card uses callCardArgs, which never drops or cuts a byte.
+func requestArgs(args any, extra []string) (string, string) {
+	b, hash := redactedArgsJSON(args, extra)
+	return truncate(sanitizeText(b), requestArgsMax), hash
+}
+
+func redactedArgsJSON(args any, extra []string) (string, string) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false) // "<redacted>" stays readable
 	b := []byte(nil)
-	if args != nil && enc.Encode(redact(args)) == nil { // map keys come out sorted
+	if args != nil && enc.Encode(redactWith(args, extra)) == nil { // map keys come out sorted
 		b = bytes.TrimSpace(buf.Bytes())
 	}
 	sum := sha256.Sum256(b)
-	return truncate(sanitizeText(string(b)), requestArgsMax), hex.EncodeToString(sum[:])
+	return string(b), hex.EncodeToString(sum[:])
+}
+
+// callCardArgs is the text of a call card: the redacted arguments with every invisible character
+// escaped, never dropped, and never cut. The approval is bound to the full call, so the human must
+// see all of it; fits is false when it is longer than the card holds, and the call is then refused.
+func callCardArgs(args any, extra []string) (text, hash string, fits bool) {
+	b, hash := redactedArgsJSON(args, extra)
+	text = escapeInvisible(b)
+	return text, hash, len(text) <= requestArgsMax
+}
+
+// escapeInvisible writes control, format (Cf) and line/paragraph separator characters, and invalid
+// UTF-8, as visible \uXXXX (\UXXXXXXXX above U+FFFF). The input is JSON text, where a literal
+// backslash is already \\, so an escape made here never looks like an argument's own text.
+func escapeInvisible(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&b, "\\x%02x", s[i])
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029:
+			if r > 0xFFFF {
+				fmt.Fprintf(&b, "\\U%08x", r)
+			} else {
+				fmt.Fprintf(&b, "\\u%04x", r)
+			}
+		default:
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
 }
 
 func newRequestID(taken map[string]*Request) string {
@@ -531,7 +583,10 @@ func (s *Server) awaitApproval(ctx context.Context, sess *mcp.ServerSession, ans
 	var release func()
 	if !slotExempt[tool] {
 		var refusal string
-		if release, refusal = s.acquireSlot(ctx); release == nil {
+		var ok bool
+		if release, refusal, ok = s.holdSlot(ctx, client); !ok {
+			return deny(denial) // this client already holds its share of slots waiting
+		} else if release == nil {
 			return approval{denial: refusal, code: codeTimeout}
 		}
 	}

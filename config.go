@@ -144,6 +144,9 @@ type Config struct {
 	IdleExitMin int
 	Policies    []*Policy
 	Rules       []*argRule // argument rules (rules.go); they only refuse
+	// loadErr is set when the policy file changed under the running daemon and does not load: every
+	// policy is then dropped (Server.cfg) and each gated call is refused with this reason.
+	loadErr string
 	// DenyShellExec refuses exec of every shell-equivalent program whatever the grant (shellequiv.go).
 	DenyShellExec bool
 	// ManagedPaths are the globs kind path of managed_file may touch; empty means the kind is off.
@@ -400,6 +403,9 @@ func (c *Config) AuthorisePolicy(client, tool string, scopes []string, now time.
 // authorise is AuthorisePolicy plus the scope the check failed on, which a request records. It
 // is empty for a grant and for a rate limit, the one refusal that more access would not cure.
 func (c *Config) authorise(client, tool string, scopes []string, now time.Time) (*Policy, string, string) {
+	if c.loadErr != "" {
+		return nil, "denied: the policy file does not load, so nothing is granted until it is fixed: " + c.loadErr, ""
+	}
 	var sawClientTool bool
 	var uncovered string
 	var live [][]string
@@ -587,6 +593,13 @@ func (ts *TokenStore) reload() error {
 // dangerous direction of a stale cache, and a bug Haven shipped once already.
 func (ts *TokenStore) reloadIfChanged() {
 	st, err := os.Stat(ts.path)
+	if os.IsNotExist(err) {
+		// A deleted token file pairs nobody, as at startup: its tokens stop resolving now.
+		ts.mu.Lock()
+		ts.byHash, ts.mtime = map[string]string{}, time.Time{}
+		ts.mu.Unlock()
+		return
+	}
 	if err != nil {
 		return
 	}

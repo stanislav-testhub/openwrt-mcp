@@ -113,6 +113,10 @@ var (
 
 const maskedValue = "'" + redacted + "'"
 
+// reOptionOrFlag is an array element that can name the secret in the element after it: an option
+// name in a uci.changes tuple, or a command-line flag.
+var reOptionOrFlag = lazyRegexp(`^-{0,2}[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`)
+
 // maskUCIText masks the value of every secret option in s, whatever else s contains.
 func maskUCIText(s string, extra []string) string {
 	if !strings.ContainsAny(s, "=") && !strings.Contains(s, "option") && !strings.Contains(s, "list") {
@@ -277,7 +281,29 @@ func (m *jsonMasker) walk(v any) any {
 		}
 		return t
 	case []any:
+		// A secret can sit in the element after its name: uci.changes tuples [op, section,
+		// option, value] and argv such as ["--password", "x"] or "--token=x" (audit 6.7). Only an
+		// element shaped like an option name or a flag names one; a flag right after a flag means
+		// the first had no value.
+		after := false
 		for i, e := range t {
+			str, isStr := e.(string)
+			if after && !(isStr && strings.HasPrefix(str, "-")) {
+				if hidden, ok := m.hide(e); ok {
+					t[i] = hidden
+					after = false
+					continue
+				}
+			}
+			if isStr && strings.HasPrefix(str, "-") && strings.Contains(str, "=") {
+				if flag, _, _ := strings.Cut(str, "="); secretOptionNamed(strings.TrimLeft(flag, "-"), m.extra) {
+					m.n++
+					t[i] = flag + "=" + redacted
+					after = false
+					continue
+				}
+			}
+			after = isStr && reOptionOrFlag.MatchString(str) && secretOptionNamed(strings.TrimLeft(str, "-"), m.extra)
 			t[i] = m.walk(e)
 		}
 		return t

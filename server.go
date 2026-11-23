@@ -41,35 +41,52 @@ type Server struct {
 
 	pushMu sync.Mutex // serialises push-hook batches (pushhook.go)
 
-	slots   chan struct{}  // one entry per running tool call, capacity inflightLimit (limits.go)
+	slots   chan struct{} // one entry per running tool call, capacity inflightLimit (limits.go)
+	holdMu  sync.Mutex
+	holds   map[string]int // slots each client holds with calls waiting for approval (holdSlot)
 	bridges sync.WaitGroup // the bridge sessions serveSocket started, so a test can wait for their last audit write
 }
 
 // cfg returns the current policy set, re-reading the config file when it has changed on
-// disk so that `openwrt-mcp allow` and hand edits take effect without a restart. A file
-// that fails to parse is ignored and the previous good config is kept -- a syntax error
-// must not silently drop every policy (which would fail closed and look like a bug) nor
-// leave a half-parsed one in place.
+// disk so that `openwrt-mcp allow`, `revoke` and hand edits take effect without a restart. It
+// fails closed (audit 6.7): a file that no longer loads grants nothing until it is fixed, because
+// keeping the previous policies would silently keep a grant the operator has just revoked. Server
+// options and argument rules stay as they were; rules only refuse. A deleted file is no policies,
+// as at startup.
 func (s *Server) cfg() *Config {
-	if st, err := os.Stat(s.configPath); err == nil {
+	st, err := os.Stat(s.configPath)
+	var mtime time.Time // zero for a missing file
+	switch {
+	case err == nil:
+		mtime = st.ModTime()
+	case !os.IsNotExist(err):
 		s.mu.RLock()
-		stale := !st.ModTime().Equal(s.cfgTime)
-		s.mu.RUnlock()
-		if stale {
-			if fresh, err := LoadConfig(s.configPath); err == nil {
-				s.mu.Lock()
-				was := s.config
-				s.config, s.cfgTime = fresh, st.ModTime()
-				s.mu.Unlock()
-				if was != nil && was.RedactOutput != fresh.RedactOutput {
-					s.noteRedaction(fresh.RedactOutput, "config file changed")
-				}
-				log.Printf("openwrt-mcp: reloaded config (%d policies)", len(fresh.Policies))
-			} else {
-				s.mu.Lock()
-				s.cfgTime = st.ModTime() // don't retry the same broken file every call
-				s.mu.Unlock()
-				log.Printf("openwrt-mcp: config reload failed, keeping previous policies: %v", err)
+		defer s.mu.RUnlock()
+		return s.config
+	}
+	s.mu.RLock()
+	stale := !mtime.Equal(s.cfgTime)
+	s.mu.RUnlock()
+	if stale {
+		if fresh, lerr := LoadConfig(s.configPath); lerr == nil {
+			s.mu.Lock()
+			was := s.config
+			s.config, s.cfgTime = fresh, mtime
+			s.mu.Unlock()
+			if was != nil && was.RedactOutput != fresh.RedactOutput {
+				s.noteRedaction(fresh.RedactOutput, "config file changed")
+			}
+			log.Printf("openwrt-mcp: reloaded config (%d policies)", len(fresh.Policies))
+		} else {
+			s.mu.Lock()
+			closed := *s.config
+			closed.Policies, closed.loadErr = nil, lerr.Error()
+			s.config, s.cfgTime = &closed, mtime // don't retry the same broken file every call
+			s.mu.Unlock()
+			log.Printf("openwrt-mcp: config reload failed, every policy is dropped until the file is fixed: %v", lerr)
+			if s.audit != nil {
+				s.audit.Record(AuditEvent{Time: nowISO(), Client: "<system>", Tool: "config", Outcome: OutcomeError,
+					Summary: "policy file does not load; nothing is granted until it is fixed: " + lerr.Error()})
 			}
 		}
 	}
@@ -105,7 +122,16 @@ func NewServer(configPath, statePath string) (*Server, error) {
 		pending:    map[string]*pendingApply{},
 		slots:      make(chan struct{}, inflightLimit),
 	}
+	// The redact_extra names as the config has them now, read without a reload: Record runs
+	// inside cfg() when a reload fails.
+	extra := func() []string {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return s.config.RedactExtra
+	}
+	s.audit.extra = extra
 	s.requests = NewRequestStore(sysPath(requestsPath), s.audit.Record)
+	s.requests.extra = extra
 	s.requests.onNew = func(r Request) { go s.pushRequest(r) }
 	if !cfg.RedactOutput {
 		s.noteRedaction(false, "option redact_output '0' at startup")

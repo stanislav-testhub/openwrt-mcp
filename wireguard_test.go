@@ -1120,3 +1120,41 @@ func TestRemoveClientDeletesItsUncollectedConfig(t *testing.T) {
 		t.Error("the removed client's config, with its private key, is still on the router")
 	}
 }
+
+// dns and allowed_ips go into a line-oriented config the operator imports on a device. A newline
+// in either added a PostUp (run as root by wg-quick) or a second [Peer] (audit 6.7, wg).
+func TestWGNewClientRefusesDNSAndAllowedIPsThatAreNotAddressLists(t *testing.T) {
+	for _, in := range []wgNewClientIn{
+		{Name: "laptop", DNS: "10.20.30.1\nPostUp = touch /tmp/x"},
+		{Name: "laptop", AllowedIPs: "0.0.0.0/0\n\n[Peer]\nPublicKey = ATTACKERPUB="},
+		{Name: "laptop", DNS: "10.20.30.1, not a host"},
+		{Name: "laptop", AllowedIPs: "10.0.0.0/8, 10.1.2.3"},
+		{Name: "laptop", AllowedIPs: "0.0.0.0/0\r"},
+		{Name: "laptop", DNS: ","},
+	} {
+		s, f, dir := wgNewFake(t)
+		if _, _, err := s.wgNewClient(context.Background(), "c", in); errCode(err) != codeValidation {
+			t.Errorf("dns %q allowed_ips %q: %v, want a validation error", in.DNS, in.AllowedIPs, err)
+		}
+		if f.ran("wg genkey") || f.ran("uci") {
+			t.Errorf("dns %q allowed_ips %q: commands ran before the refusal: %s", in.DNS, in.AllowedIPs, f.allCalls())
+		}
+		if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+			t.Errorf("a refused client left %d file(s)", len(ents))
+		}
+	}
+}
+
+func TestWGNewClientAcceptsAddressListsAndWritesThemClean(t *testing.T) {
+	s, _, _ := wgNewFake(t)
+	out, _, err := s.wgNewClient(context.Background(), "c", wgNewClientIn{Name: "laptop", Reveal: true,
+		DNS: " 10.20.30.1 ,2001:db8::1, home.lan", AllowedIPs: "10.0.0.0/8,  fd00::/64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"DNS = 10.20.30.1, 2001:db8::1, home.lan\n", "AllowedIPs = 10.0.0.0/8, fd00::/64\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("config lacks %q:\n%s", want, out)
+		}
+	}
+}

@@ -267,3 +267,19 @@ func TestAdGuardHomeDetailFollowsTheConfigOptionOfThe2410Package(t *testing.T) {
 		t.Errorf("config line = %q", got)
 	}
 }
+
+// A domain-scoped line can hold several upstreams; each is reduced, not just the first, and the
+// bootstrap list gets the same treatment (audit 6.7, adguard).
+func TestUpstreamLabelReducesEveryUpstreamOnALine(t *testing.T) {
+	for in, want := range map[string]string{
+		"[/lan/]192.0.2.1 sdns://AgcAAAAAAAAAAAAOZG5zLmdvb2dsZQovZG5zLXF1ZXJ5": "[/lan/]192.0.2.1 sdns://(stamp)",
+		"[/lan/]192.0.2.1 https://u:p@h.example/tok?x=1":                       "[/lan/]192.0.2.1 https://h.example",
+		"https://dns.example/dns-query/abc123":                                 "https://dns.example",
+		"[/a/b/]tls://u@dot.example:853  quic://q.example/p":                   "[/a/b/]tls://dot.example:853 quic://q.example",
+		"192.0.2.53:53": "192.0.2.53:53",
+	} {
+		if got := upstreamLabel(in); got != want {
+			t.Errorf("upstreamLabel(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

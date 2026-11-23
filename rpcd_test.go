@@ -444,6 +444,17 @@ func TestOperatorBreadthGrantsThePresetAndOnlyForToolsItHolds(t *testing.T) {
 	}
 }
 
+func TestARootCodeScopeOfAnotherToolNeedsAnExplicitConfirmation(t *testing.T) {
+	r := newRig(t)
+	for _, c := range [][2]string{{"managed_file", "crontab.write"}, {"ubus_call", "service.set"}} {
+		q := r.open("claude", c[0], c[1])
+		r.fails("decide", map[string]any{"id": q.ID, "decision": "allow"}, "root shell")
+		if len(r.config().Policies) != 0 {
+			t.Fatalf("%s on %s was granted without confirmation", c[0], c[1])
+		}
+	}
+}
+
 func TestARootShellGrantNeedsAnExplicitConfirmation(t *testing.T) {
 	r := newRig(t)
 	q := r.open("claude", "exec", "sh")
@@ -713,6 +724,45 @@ func TestRevokeToolsTakesNamedToolsOutOfAMixedBlockAndKeepsTheRest(t *testing.T)
 	}
 	if !strings.Contains(r.audit(), `"revoke_tools"`) {
 		t.Error("audit lacks the revoke")
+	}
+}
+
+// The hand-written second-factor pattern lists the tool in mfa_tools (and approve_tools). Revoking
+// that tool must take those entries with it: left behind, they made the file fail to load and the
+// daemon kept the revoked grant (audit 6.7, reload).
+func TestRevokeToolsTakesTheToolOutOfMfaAndApproveListsSoTheFileStillLoads(t *testing.T) {
+	r := newRig(t)
+	f, err := os.OpenFile(r.env.configPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("\nconfig policy\n\toption client 'claude'\n\tlist tools 'exec'\n\tlist tools 'uci_get'\n\tlist scopes '*'\n" +
+		"\tlist mfa_tools 'exec'\n\tlist approve_tools 'exec'\n")
+	f.Close()
+	r.ok("revoke_tools", map[string]any{"client": "claude", "tools": []string{"exec"}})
+	if _, err := LoadConfig(r.env.configPath); err != nil {
+		t.Fatalf("the file no longer loads after the revoke: %v", err)
+	}
+	if r.allowed("claude", "exec", "ls") || !r.allowed("claude", "uci_get", "x") {
+		t.Error("exec is still granted, or uci_get was lost")
+	}
+}
+
+// A policy writer never turns a file that loads into one that does not.
+func TestAPolicyRewriteThatWouldNotLoadIsNotWritten(t *testing.T) {
+	r := newRig(t)
+	if err := appendPolicy(r.env.configPath, "claude", "uci_get", "*", "1h"); err != nil {
+		t.Fatal(err)
+	}
+	before := readFile(t, r.env.configPath)
+	_, err := rewritePolicyBlocks(r.env.configPath, func(s uciSection, lines []string) ([]string, bool) {
+		return append(lines, "\tlist mfa_tools 'exec'"), true // names a tool the block does not grant
+	})
+	if err == nil || !strings.Contains(err.Error(), "would not load") {
+		t.Errorf("a rewrite that breaks the file: %v, want a refusal", err)
+	}
+	if readFile(t, r.env.configPath) != before {
+		t.Error("the broken rewrite reached the file")
 	}
 }
 

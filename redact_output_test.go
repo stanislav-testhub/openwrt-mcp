@@ -921,3 +921,24 @@ func TestSwitchingRedactionBackOnIsAuditedAndTakesEffect(t *testing.T) {
 		t.Errorf("an unrelated config reload wrote a redact_output event: %+v", ev)
 	}
 }
+
+// uci.changes holds each change as a tuple [op, section, option, value], and procd's service.list
+// holds a command line as an argv: the value of a secret sits in the element after its name, not
+// under a key (audit 6.7, masker). Both are in the @readonly ubus set.
+func TestTheJSONMaskerHidesASecretThatFollowsItsNameInAnArray(t *testing.T) {
+	changes := `{"changes":{"wireless":[["set","default_radio0","key","SECRET-1"],["set","default_radio0","ssid","Home"]]}}`
+	svc := `{"x":{"instances":{"i":{"command":["/usr/bin/x","--password","SECRET-2","--token=SECRET-3","-v","--name","n"],"env":{"API_TOKEN":"SECRET-4"}}}}}`
+	for _, in := range []string{changes, svc} {
+		out := maskJSON(in, nil)
+		for _, secret := range []string{"SECRET-1", "SECRET-2", "SECRET-3", "SECRET-4"} {
+			if strings.Contains(out, secret) {
+				t.Errorf("%s leaks %s:\n%s", in[:20], secret, out)
+			}
+		}
+		for _, keep := range []string{"Home", "default_radio0", "/usr/bin/x", `"n"`} {
+			if strings.Contains(in, keep) && !strings.Contains(out, keep) {
+				t.Errorf("a plain value %s was masked:\n%s", keep, out)
+			}
+		}
+	}
+}

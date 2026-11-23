@@ -597,17 +597,38 @@ var writeManaged = replaceFile
 
 // replaceFile writes body next to path and renames it into place, so a reader sees the old
 // file or the new one and never a half-written one. Mode and owner of the old file carry over.
+// The temp file has a random name and is created exclusively, and mode and owner are set on the
+// open descriptor: someone who can create files in the directory cannot plant a symlink there
+// that a root write follows (audit 6.7).
 func replaceFile(p string, body []byte, mode os.FileMode) error {
 	dir := filepath.Dir(p)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, ".mcp-"+filepath.Base(p)+".tmp")
-	if err := writeSynced(tmp, body, mode); err != nil {
+	f, err := os.CreateTemp(dir, ".mcp-*.tmp") // O_EXCL: never an existing entry
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	fail := func(e error) error {
+		f.Close()
+		os.Remove(tmp)
+		return e
+	}
+	if _, err := f.Write(body); err != nil {
+		return fail(err)
+	}
+	if err := f.Chmod(mode); err != nil {
+		return fail(err)
+	}
+	copyOwner(p, f)
+	if err := f.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := f.Close(); err != nil {
 		os.Remove(tmp)
 		return err
 	}
-	copyOwner(p, tmp)
 	if err := os.Rename(tmp, p); err != nil {
 		os.Remove(tmp)
 		return err

@@ -624,3 +624,36 @@ func TestApplyRefusesPolicyFile(t *testing.T) {
 		}
 	}
 }
+
+// A pending apply belongs to the client that made it: another client can neither confirm nor roll
+// it back, nor read its token in a refusal or in system_status (audit 6.7, cross-client confirm).
+func TestAPendingApplyIsConfirmedOrRolledBackOnlyByItsOwner(t *testing.T) {
+	s, _, _ := applyFixture(t)
+	ctx := context.Background()
+	if _, _, err := s.uciApply(ctx, "a", uciApplyIn{Changes: leaseChanges}); err != nil {
+		t.Fatal(err)
+	}
+	token := firstToken(s)
+	for name, call := range map[string]func(context.Context, string, string) (string, string, error){
+		"confirm": s.uciConfirmFor, "rollback": s.uciRollbackFor,
+	} {
+		if _, _, err := call(ctx, "b", token); err == nil || errCode(err) != codePolicyDenied {
+			t.Errorf("b's %s of a's apply: %v, want a refusal", name, err)
+		}
+	}
+	if firstToken(s) != token || readConf(t, "dhcp") == origDHCP {
+		t.Fatal("another client's call settled the pending apply")
+	}
+	if strings.Contains(s.pendingSummary(), token) {
+		t.Errorf("the summary every client sees holds the token: %q", s.pendingSummary())
+	}
+	if err := s.preflight(ctx, "b", []string{"dhcp"}, uciApplyIn{}); err == nil || strings.Contains(err.Error(), token) {
+		t.Errorf("b's preflight: %v, want a refusal without a's token", err)
+	}
+	if err := s.preflight(ctx, "a", []string{"dhcp"}, uciApplyIn{}); err == nil || !strings.Contains(err.Error(), token) {
+		t.Errorf("a's preflight: %v, want its own token so it can confirm", err)
+	}
+	if _, _, err := s.uciConfirmFor(ctx, "a", token); err != nil {
+		t.Fatalf("the owner's confirm: %v", err)
+	}
+}

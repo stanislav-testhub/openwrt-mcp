@@ -339,6 +339,42 @@ func TestManagedPathRefusesSymlinksOnTheWayAndAtTheTarget(t *testing.T) {
 	}
 }
 
+// Someone who can create files in a listed directory plants a symlink where the temp file used to
+// go (.mcp-<name>.tmp). The write must not follow it, for a new target or a rewrite (audit 6.7, tmpfile).
+func TestManagedPathDoesNotFollowASymlinkPlantedAtTheTempName(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		root := pathRoot(t)
+		s := testServer(t, pathConf)
+		victim := filepath.Join(root, "etc/other/secret")
+		if err := os.WriteFile(victim, []byte("keep\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(root, "etc/blocklists/ads")
+		if existing {
+			if err := os.WriteFile(target, []byte("old\n"), 0o640); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(victim, filepath.Join(root, "etc/blocklists/.mcp-ads.tmp")); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := mfCall(t, s, managedFileIn{Action: "write", Kind: "path", Path: "/etc/blocklists/ads", Content: "pwned"}); err != nil {
+			t.Fatalf("existing=%v: %q / %v", existing, out, err)
+		}
+		b, _ := os.ReadFile(victim)
+		fi, _ := os.Stat(victim)
+		if string(b) != "keep\n" || fi.Mode().Perm() != 0o600 {
+			t.Errorf("existing=%v: the planted link's target became %q mode %v", existing, b, fi.Mode().Perm())
+		}
+		if li, err := os.Lstat(target); err != nil || !li.Mode().IsRegular() {
+			t.Errorf("existing=%v: the target is not a regular file after the write: %v %v", existing, li, err)
+		}
+		if b, _ := os.ReadFile(target); string(b) != "pwned\n" {
+			t.Errorf("existing=%v: target %q", existing, b)
+		}
+	}
+}
+
 func TestManagedPathRefusesBinaryAndHugeContent(t *testing.T) {
 	pathRoot(t)
 	s := testServer(t, pathConf)

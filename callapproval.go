@@ -31,6 +31,33 @@ func (c *Config) needsApproval(client, tool string, scopes []string, now time.Ti
 	return false
 }
 
+// mfaPolicy returns a live policy of the client that grants the tool, covers one of the call's scopes
+// and lists the tool in mfa_tools, or nil when none does. Like needsApproval it looks at every policy,
+// not only the one charged for the call: a second factor is a restriction, so neither policy order
+// nor an extra scope that a plain policy covers can lift it (audit 6.7).
+func (c *Config) mfaPolicy(client, tool string, scopes []string, now time.Time) *Policy {
+	for _, p := range c.Policies {
+		if !p.Enabled || p.Client != client || !contains(p.Tools, tool) || (!p.Expires.IsZero() && now.After(p.Expires)) {
+			continue
+		}
+		if p.NeedsMFA(tool) && (len(scopes) == 0 || coversAny(p.Scopes, scopes)) {
+			return p
+		}
+	}
+	return nil
+}
+
+// mfaForTool reports whether any live policy of the client lists the tool (or "*") in mfa_tools,
+// whatever its scopes: the owner wants a code for that tool from that client.
+func (c *Config) mfaForTool(client, tool string, now time.Time) bool {
+	for _, p := range c.Policies {
+		if p.Enabled && p.Client == client && (p.Expires.IsZero() || !now.After(p.Expires)) && p.NeedsMFA(tool) {
+			return true
+		}
+	}
+	return false
+}
+
 // bindHash identifies the exact arguments of a call. It is taken over the raw input, not the
 // redacted text the card shows, so two calls that differ only in a masked value are two calls.
 func bindHash(in any) string {
@@ -51,8 +78,10 @@ const callInputKey = "approve_call"
 // second factor it also asks for the current code, which reaches the daemon from the person and not
 // through the model.
 func callPrompt(r Request, withCode bool) *mcp.CallToolResult {
-	msg := fmt.Sprintf("Run %s on %s for %s, once? Request %s on the router. Arguments: %s",
-		r.Tool, orStar(r.Scope), r.Client, r.ID, r.Args)
+	// Only the head is cleaned and bounded: the arguments are the card text, already escaped and
+	// within the cap, and cutting them here could hide the tail the approval covers.
+	head := truncate(sanitizeText(fmt.Sprintf("Run %s on %s for %s, once? Request %s on the router.",
+		r.Tool, orStar(r.Scope), r.Client, r.ID)), 300)
 	props := map[string]any{}
 	if withCode {
 		props["code"] = map[string]any{"type": "string", "title": "Authenticator code", "minLength": 6, "maxLength": 6}
@@ -62,7 +91,7 @@ func callPrompt(r Request, withCode bool) *mcp.CallToolResult {
 		schema["required"] = []string{"code"}
 	}
 	return &mcp.CallToolResult{InputRequests: mcp.InputRequestMap{callInputKey: &mcp.ElicitParams{
-		Message: truncate(sanitizeText(msg), 600), RequestedSchema: schema}}}
+		Message: head + " Arguments: " + r.Args, RequestedSchema: schema}}}
 }
 
 // callApproval is the outcome of asking for a human's yes on one call.
@@ -91,6 +120,9 @@ func (s *Server) awaitCallApproval(ctx context.Context, sess *mcp.ServerSession,
 	if id, ok := s.requests.ConsumeID(client, tool, scope, bind, time.Now()); ok {
 		return used(id)
 	}
+	if _, _, fits := callCardArgs(args, cfg.RedactExtra); !fits {
+		return deny(fmt.Sprintf("denied: the arguments of this %s call are too long to show a human in full (the card holds %d bytes); shorten them or split the call", tool, requestArgsMax))
+	}
 	req, ok := s.requests.OpenCall(time.Now(), cfg.RequestTTL, client, tool, scope, args, bind)
 	if !ok {
 		return deny(fmt.Sprintf("denied: %s needs approval and too many requests are open for %q", tool, client))
@@ -113,7 +145,10 @@ func (s *Server) awaitCallApproval(ctx context.Context, sess *mcp.ServerSession,
 	var release func()
 	if !slotExempt[tool] && !haveSlot { // a hold for a grant request already took this call's slot
 		var refusal string
-		if release, refusal = s.acquireSlot(ctx); release == nil {
+		var ok bool
+		if release, refusal, ok = s.holdSlot(ctx, client); !ok {
+			return deny(denial) // this client already holds its share of slots waiting
+		} else if release == nil {
 			return callApproval{denial: refusal, code: codeTimeout}
 		}
 	}
@@ -208,7 +243,7 @@ func (s *Server) gate(ctx context.Context, req *mcp.CallToolRequest, client, too
 		note = fmt.Sprintf("approved after %d s (request %s)", int(a.waited.Seconds()), a.reqID)
 	}
 	if s.cfg().needsApproval(client, tool, scopes, time.Now()) {
-		c := s.awaitCallApproval(ctx, req.Session, req.Params.InputResponses, client, tool, scopes, in, args, p.NeedsMFA(tool), release != nil)
+		c := s.awaitCallApproval(ctx, req.Session, req.Params.InputResponses, client, tool, scopes, in, args, s.cfg().mfaPolicy(client, tool, scopes, time.Now()) != nil, release != nil)
 		if !c.ok {
 			if release != nil {
 				release()

@@ -355,3 +355,10 @@ func TestBufferbloatRefusals(t *testing.T) {
 		t.Errorf("missing iperf3: %v", err)
 	}
 }
+
+// A frame line that ends in "length " with nothing after it used to index an empty field list.
+func TestCaptureSurvivesALengthWithNoNumber(t *testing.T) {
+	for _, tail := range []string{"length ", "length \t", "length  "} {
+		summariseCapture("1793913443.890284 IP 192.168.1.50.39083 > 192.168.1.1.80: Flags [S], "+tail+"\n", "br-lan", "", 5)
+	}
+}
