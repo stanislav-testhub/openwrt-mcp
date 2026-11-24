@@ -175,7 +175,7 @@ func main() {
 			}
 		}
 		if hit := shellEquivalentNames(tools, strings.Fields(args[3])); len(hit) > 0 {
-			msg := fmt.Sprintf("this grant lets %s run %s, and each of those can run any other program: it is a root shell whatever the other scopes say",
+			msg := fmt.Sprintf("this grant lets %s run %s, and each of those runs any program as root or sets root's password: it is a root shell whatever the other scopes say",
 				args[1], describeShellEquivalent(hit))
 			if !shellOK {
 				die("refusing: %s\n  add --shell-equivalent if that is what you mean", msg)

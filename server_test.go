@@ -190,8 +190,7 @@ func TestHTTPTokenRevokedByTheCLIStopsWorkingWithoutARestart(t *testing.T) {
 	if n := cli.Revoke("claude-code"); n != 1 {
 		t.Fatalf("revoked %d tokens, want 1", n)
 	}
-	// Pin a distinct mtime: the daemon notices a change by mtime, and a filesystem with coarse
-	// timestamps could otherwise hand both writes the same one.
+	// Pin a distinct mtime: this test is about the HTTP path, the same-tick case is filestamp_test.go's.
 	later := time.Now().Add(5 * time.Second)
 	if err := os.Chtimes(s.tokens.path, later, later); err != nil {
 		t.Fatal(err)
@@ -716,8 +715,8 @@ func TestConfigReloadFailsClosedOnABrokenFileAndFollowsLaterEdits(t *testing.T) 
 		if err := os.WriteFile(s.configPath, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		// A distinct, increasing mtime per edit: the daemon reloads on mtime change, and two
-		// edits inside one timestamp tick would otherwise look like no edit.
+		// A distinct, increasing mtime per edit, so each edit is a new version whatever its size
+		// (the same-tick case is filestamp_test.go's).
 		at := time.Now().Add(time.Duration(n) * 10 * time.Second)
 		if err := os.Chtimes(s.configPath, at, at); err != nil {
 			t.Fatal(err)

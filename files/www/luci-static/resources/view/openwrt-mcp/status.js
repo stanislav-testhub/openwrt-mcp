@@ -15,6 +15,19 @@
 // Colours, fonts and control heights come from the theme; the CSS below is layout and the three
 // risk badges.
 
+// Text an agent chose (call arguments, scopes, session commands, audit lines) is never markup. LuCI's
+// E() puts a lone string child in with innerHTML, so this file's E hands every string or number to it
+// inside an array, which LuCI adds as a text node (audit 6.7).
+var E = function(tag, attrs, children) {
+	if (attrs === null || typeof attrs !== 'object' || Array.isArray(attrs)) {
+		children = attrs;
+		attrs = {};
+	}
+	if (typeof children === 'string' || typeof children === 'number')
+		children = [ children ];
+	return L.dom.create(tag, attrs, children);
+};
+
 // The open tab is remembered per browser tab, so a reload stays on the same page.
 var TAB_KEY = 'openwrt-mcp.tab';
 var callStatus = rpc.declare({ object: 'openwrt-mcp', method: 'status', params: [ 'audit' ], expect: { '': {} } });

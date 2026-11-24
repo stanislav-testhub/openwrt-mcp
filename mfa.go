@@ -50,7 +50,7 @@ type MFAStore struct {
 	path string
 
 	mu      sync.Mutex
-	mtime   time.Time            // of path, to notice enrolments by the CLI
+	stamp   fileStamp            // of path, to notice enrolments by the CLI
 	secrets map[string]string    // client -> base32 secret
 	unlocks map[string]time.Time // client -> unlocked until
 	lastCtr map[string]uint64    // client -> last accepted time-step, for replay
@@ -135,7 +135,7 @@ func (m *MFAStore) reloadLocked() {
 	if err != nil {
 		return // no file yet, or unreadable: keep what we have
 	}
-	if st.ModTime().Equal(m.mtime) {
+	if (fileStamp{st}).same(m.stamp) {
 		return
 	}
 	fresh, err := parseMFAFile(m.path)
@@ -149,7 +149,7 @@ func (m *MFAStore) reloadLocked() {
 			delete(m.fails, client) // a rotated secret is the recovery path from a lockout
 		}
 	}
-	m.secrets, m.mtime = fresh, st.ModTime()
+	m.secrets, m.stamp = fresh, fileStamp{st}
 }
 
 func parseMFAFile(path string) (map[string]string, error) {
@@ -190,7 +190,7 @@ func LoadMFA(path string) (*MFAStore, error) {
 	}
 	m.secrets = fresh
 	if st, err := os.Stat(path); err == nil {
-		m.mtime = st.ModTime()
+		m.stamp = fileStamp{st}
 	}
 	return m, nil
 }

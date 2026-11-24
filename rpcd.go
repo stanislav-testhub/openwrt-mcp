@@ -413,7 +413,7 @@ func rpcdDecide(env rpcdEnv, raw json.RawMessage) (any, error) {
 		}
 		if len(hit) > 0 && !in.Confirm {
 			return nil, rpcdError{Code: "needs_confirm", Msg: fmt.Sprintf(
-				"this grant lets %s run %s, and each of those can run any other program: it is a root shell whatever the other scopes say",
+				"this grant lets %s run %s, and each of those runs any program as root or sets root's password: it is a root shell whatever the other scopes say",
 				r.Client, describeShellEquivalent(hit))}
 		}
 		if err := writeGrants(env.configPath, r.Client, blocks, in.Duration); err != nil {
@@ -571,7 +571,7 @@ func rpcdGrant(env rpcdEnv, raw json.RawMessage) (any, error) {
 	blocks := []presetPolicy{{tools: []string{in.Tool}, scopes: scopes}}
 	if hit := shellEquivalentNames(blocks[0].tools, blocks[0].scopes); len(hit) > 0 && !in.Confirm {
 		return nil, rpcdError{Code: "needs_confirm", Msg: fmt.Sprintf(
-			"this grant lets %s run %s, and each of those can run any other program: it is a root shell whatever the other scopes say",
+			"this grant lets %s run %s, and each of those runs any program as root or sets root's password: it is a root shell whatever the other scopes say",
 			in.Client, describeShellEquivalent(hit))}
 	}
 	// Replacing happens only after every check above, and puts the old grant back if the write

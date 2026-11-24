@@ -33,11 +33,11 @@ type Server struct {
 	applyMu sync.Mutex // serialises uci staging: /tmp/.uci is shared by every uci user
 	histMu  sync.Mutex // serialises writes to the config history
 
-	mu      sync.RWMutex
-	config  *Config
-	cfgTime time.Time
-	servers map[string]*mcp.Server // per authenticated client name
-	pending map[string]*pendingApply
+	mu       sync.RWMutex
+	config   *Config
+	cfgStamp fileStamp
+	servers  map[string]*mcp.Server // per authenticated client name
+	pending  map[string]*pendingApply
 
 	pushMu sync.Mutex // serialises push-hook batches (pushhook.go)
 
@@ -55,23 +55,23 @@ type Server struct {
 // as at startup.
 func (s *Server) cfg() *Config {
 	st, err := os.Stat(s.configPath)
-	var mtime time.Time // zero for a missing file
+	var stamp fileStamp // zero for a missing file
 	switch {
 	case err == nil:
-		mtime = st.ModTime()
+		stamp = fileStamp{st}
 	case !os.IsNotExist(err):
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		return s.config
 	}
 	s.mu.RLock()
-	stale := !mtime.Equal(s.cfgTime)
+	stale := !stamp.same(s.cfgStamp)
 	s.mu.RUnlock()
 	if stale {
 		if fresh, lerr := LoadConfig(s.configPath); lerr == nil {
 			s.mu.Lock()
 			was := s.config
-			s.config, s.cfgTime = fresh, mtime
+			s.config, s.cfgStamp = fresh, stamp
 			s.mu.Unlock()
 			if was != nil && was.RedactOutput != fresh.RedactOutput {
 				s.noteRedaction(fresh.RedactOutput, "config file changed")
@@ -81,7 +81,7 @@ func (s *Server) cfg() *Config {
 			s.mu.Lock()
 			closed := *s.config
 			closed.Policies, closed.loadErr = nil, lerr.Error()
-			s.config, s.cfgTime = &closed, mtime // don't retry the same broken file every call
+			s.config, s.cfgStamp = &closed, stamp // don't retry the same broken file every call
 			s.mu.Unlock()
 			log.Printf("openwrt-mcp: config reload failed, every policy is dropped until the file is fixed: %v", lerr)
 			if s.audit != nil {

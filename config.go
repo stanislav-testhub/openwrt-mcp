@@ -550,7 +550,7 @@ type TokenStore struct {
 	path   string
 	mu     sync.RWMutex
 	byHash map[string]string
-	mtime  time.Time
+	stamp  fileStamp
 }
 
 func LoadTokens(p string) (*TokenStore, error) {
@@ -583,7 +583,7 @@ func (ts *TokenStore) reload() error {
 		return err
 	}
 	ts.mu.Lock()
-	ts.byHash, ts.mtime = fresh, st.ModTime()
+	ts.byHash, ts.stamp = fresh, fileStamp{st}
 	ts.mu.Unlock()
 	return nil
 }
@@ -596,7 +596,7 @@ func (ts *TokenStore) reloadIfChanged() {
 	if os.IsNotExist(err) {
 		// A deleted token file pairs nobody, as at startup: its tokens stop resolving now.
 		ts.mu.Lock()
-		ts.byHash, ts.mtime = map[string]string{}, time.Time{}
+		ts.byHash, ts.stamp = map[string]string{}, fileStamp{}
 		ts.mu.Unlock()
 		return
 	}
@@ -604,7 +604,7 @@ func (ts *TokenStore) reloadIfChanged() {
 		return
 	}
 	ts.mu.RLock()
-	same := st.ModTime().Equal(ts.mtime)
+	same := fileStamp{st}.same(ts.stamp)
 	ts.mu.RUnlock()
 	if !same {
 		_ = ts.reload()

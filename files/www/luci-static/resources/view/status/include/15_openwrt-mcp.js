@@ -13,6 +13,19 @@
 // The request sentence and the badge are the page's (view/openwrt-mcp/status.js); an include is one
 // file with no shared module, so the few lines are repeated here. The tests pin both to the same words.
 
+// Text an agent chose (scopes, arguments, refusals that quote them) is never markup. LuCI's E() puts a
+// lone string child in with innerHTML, so this file's E hands every string or number to it inside an
+// array, which LuCI adds as a text node (audit 6.7; the same wrapper as the page's).
+var E = function(tag, attrs, children) {
+	if (attrs === null || typeof attrs !== 'object' || Array.isArray(attrs)) {
+		children = attrs;
+		attrs = {};
+	}
+	if (typeof children === 'string' || typeof children === 'number')
+		children = [ children ];
+	return L.dom.create(tag, attrs, children);
+};
+
 var callStatus = rpc.declare({ object: 'openwrt-mcp', method: 'status', params: [ 'audit' ], expect: { '': {} } });
 var callTools = rpc.declare({ object: 'openwrt-mcp', method: 'tools', expect: { '': {} } });
 var callDecide = rpc.declare({ object: 'openwrt-mcp', method: 'decide',

@@ -35,9 +35,10 @@ const ubusExecScope = "file.exec"
 // rootCodeScopes are the scopes of other tools that run code of the caller's choosing as root:
 // `ubus call file exec`, procd's service.set/service.add (an instance is any command line), a
 // crontab write, and a managed_file path write (an owner-listed path can be a hotplug or init
-// script). A grant covering one is a root shell by another route (audit 6.7, shellequiv).
+// script); and LuCI's setPassword, which sets root's login password. A grant covering one is a
+// root shell by another route (audit 6.7, shellequiv; setPassword confirmed on a 25.12 VM).
 var rootCodeScopes = map[string][]string{
-	"ubus_call":    {ubusExecScope, "service.set", "service.add"},
+	"ubus_call":    {ubusExecScope, "service.set", "service.add", "luci.setPassword"},
 	"managed_file": {"crontab.write", "crontab.restore", "path.write", "path.restore"},
 }
 

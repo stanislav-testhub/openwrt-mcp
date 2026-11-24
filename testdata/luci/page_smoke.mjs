@@ -6,6 +6,9 @@ import assert from 'node:assert/strict';
 const src = fs.readFileSync(process.argv[2], 'utf8');
 
 // LuCI's E() flattens one level only: an array inside the children array is printed as text.
+// A lone string child (not in an array) goes in with innerHTML, so it is markup: htmlSinks keeps
+// every one the page hands over, and test 34 checks that no agent text is among them.
+const htmlSinks = [];
 function add(n, c, nested) {
 	if (c === undefined || c === null || c === '') return;
 	if (Array.isArray(c)) {
@@ -27,6 +30,7 @@ function el(tag, attrs, children) {
 		if (typeof v === 'function') n.listeners[k] = v;
 		else { n.attrs[k] = v; if (k === 'value') n.value = v; if (k === 'disabled') n.disabled = true; }
 	}
+	if (typeof children === 'string') htmlSinks.push(children);
 	add(n, children);
 	return n;
 }
@@ -86,7 +90,7 @@ const win = { setInterval: () => 1, clearInterval() {} };
 const doc = { body: { contains: () => true } };
 String.prototype.format = function(...a) { let i = 0; return this.replace(/%[sd]/g, () => String(a[i++])); };
 const page = new Function('view', 'rpc', 'ui', 'poll', 'E', '_', 'L', 'window', 'document', src)(
-	view, rpc, ui, { add() {} }, E, s => s, { url: p => '/cgi-bin/luci/' + p }, win, doc);
+	view, rpc, ui, { add() {} }, E, s => s, { url: p => '/cgi-bin/luci/' + p, dom: { create: E } }, win, doc);
 
 const tool = (name, title, badge, extra = {}) => ({ name, title, badge, readonly: false, ...extra });
 const READ = [ 'system_status', 'logread', 'network_clients', 'firewall_show', 'service_list', 'net_diag', 'pkg_query', 'pkg_config_diff',
@@ -1076,6 +1080,36 @@ fresh();
 	byAct(card(root, 'call0002'), 'deny')[0].listeners.click();
 	await flush();
 	assert.deepEqual(calls[1], [ 'decide', [ 'call0002', 'deny', undefined, undefined, false ] ]);
+}
+
+// 34. Text an agent chose is never markup (audit 6.7: LuCI puts a lone string child in with innerHTML,
+// and a call's arguments, a scope or a session command reached it as one string): every such value is on
+// the screen as text, and none of it was handed to LuCI as HTML
+fresh();
+{
+	const P = '<img src=x onerror=PWN>';
+	state.st.requests = [
+		{ id: 'call0001', kind: 'call', client: 'claude-code', tool: 'exec', scope: 'logger', family: 'logger',
+			args: JSON.stringify({ argv: [ 'logger', P + 'ARGV' ] }), state: 'open', created: iso(-5e3), expires: iso(500e3) },
+		{ id: 'dddd4444', client: 'claude-code', tool: 'ubus_call', scope: P + 'SCOPE', family: P + 'FAMILY',
+			args: JSON.stringify({ note: P + 'GRANTARGS' }), state: 'open', created: iso(-9e3), expires: iso(500e3) },
+	];
+	state.st.policies.push({ index: 4, client: 'claude-code', tools: [ 'ubus_call' ], scopes: [ P + 'POLICY' ],
+		expires: iso(7200e3), expired: false, enabled: true });
+	state.st.pending = [ { token: 't', client: 'claude-code', configs: [ P + 'CONFIG' ], deadline: iso(60e3) } ];
+	state.st.audit.push(
+		{ time: iso(-20e3), client: 'claude-code', tool: 'session', outcome: 'DENIED', summary: 'refused bridge session: command ' + P + 'HELLO' },
+		{ time: iso(-10e3), client: 'claude-code', tool: 'exec', scope: P + 'AUDITSCOPE', args: { argv: [ P + 'AUDITARGS' ] },
+			outcome: 'ERROR', error: P + 'AUDITERR' });
+	const { root } = await load();
+	for (const name of [ 'overview', 'permissions', 'activity' ])
+		for (const b of find(pane(root, name), x => [ 'details', 'raw' ].includes(x.attrs['data-act']))) b.listeners.click();
+	await flush();
+	const all = text(root);
+	for (const tag of [ 'ARGV', 'GRANTARGS', 'HELLO', 'AUDITERR' ])
+		assert.ok(all.includes(P.slice(0, 8)) && all.includes(tag), tag + ' is not on the page, so the check below proves nothing for it');
+	const leaked = htmlSinks.filter(h => h.includes('<img'));
+	assert.deepEqual(leaked, [], 'agent text was handed to LuCI as HTML');
 }
 
 console.log('ok');

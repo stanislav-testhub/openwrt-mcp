@@ -6,6 +6,9 @@ import assert from 'node:assert/strict';
 const src = fs.readFileSync(process.argv[2], 'utf8');
 
 // LuCI's E() flattens one level only: an array inside the children array is printed as text.
+// A lone string child (not in an array) goes in with innerHTML, so it is markup: htmlSinks keeps
+// every one the include hands over, and test 17 checks that no agent text is among them.
+const htmlSinks = [];
 function el(tag, attrs, children) {
 	const n = { tag, attrs: {}, children: [], listeners: {}, disabled: false, checked: false };
 	n.appendChild = c => { n.children.push(c); return c; };
@@ -22,6 +25,7 @@ function el(tag, attrs, children) {
 		if (typeof v === 'function') n.listeners[k] = v; else { n.attrs[k] = v; if (k === 'disabled') n.disabled = true; }
 	}
 	const add = (c, nested) => { if (Array.isArray(c)) { if (nested) n.children.push('[object HTMLElement]'); else c.forEach(x => add(x, true)); } else if (c !== undefined && c !== null && c !== '') n.children.push(c); };
+	if (typeof children === 'string') htmlSinks.push(children);
 	add(children);
 	return n;
 }
@@ -49,7 +53,7 @@ const ui = { addNotification: (t, n) => notes.push(text(n)), showModal: (t, c) =
 const baseclass = { extend: o => o };
 String.prototype.format = function(...a) { let i = 0; return this.replace(/%[sd]/g, () => String(a[i++])); };
 const inc = new Function('baseclass', 'rpc', 'ui', 'E', 'L', '_', src)(
-	baseclass, rpc, ui, E, { url: p => '/cgi-bin/luci/' + p }, s => s);
+	baseclass, rpc, ui, E, { url: p => '/cgi-bin/luci/' + p, dom: { create: E } }, s => s);
 
 const iso = ms => new Date(Date.now() + ms).toISOString();
 function fresh() {
@@ -271,6 +275,30 @@ fresh();
 	assert.deepEqual(calls, [ [ 'call0001', 'allow', undefined, undefined, false ] ]);
 	assert.match(text(c), /Allowed once/);
 	assert.equal(byAct(card(root, 'call0002'), 'allow').length, 0, 'a root command is allowed on the page, where its arguments are shown');
+}
+
+// 17. text an agent chose is never markup (audit 6.7: LuCI puts a lone string child in with innerHTML):
+// a scope, the arguments and the daemon's refusal that quotes them reach LuCI only as text
+fresh();
+{
+	const P = '<img src=x onerror=PWN>';
+	state.st.requests = [
+		{ id: 'call0001', kind: 'call', client: 'claude-code', tool: 'uci_apply', scope: P + 'SCOPE', args: P + 'ARGS',
+			state: 'open', created: iso(-5e3), expires: iso(500e3) },
+		{ id: 'dddd4444', client: 'claude-code', tool: 'uci_apply', scope: P + 'GRANT', args: P + 'GRANTARGS',
+			state: 'open', created: iso(-9e3), expires: iso(500e3) },
+	];
+	decideReply = p => p[4] ? { id: p[0], state: 'allowed' } : { error: 'this grant lets claude-code run ' + P + 'ERR', code: 'needs_confirm' };
+	const root = await draw();
+	byAct(card(root, 'dddd4444'), 'allow')[0].listeners.click();
+	await flush();
+	statusFails = true;
+	decideReply = () => { throw new Error(P + 'THROWN'); };
+	byAct(card(root, 'call0001'), 'allow')[0].listeners.click();
+	await flush();
+	assert.ok(modals.length + notes.length > 0, 'the refusal reached the owner');
+	const leaked = htmlSinks.filter(h => h.includes('<img'));
+	assert.deepEqual(leaked, [], 'agent text was handed to LuCI as HTML');
 }
 
 console.log('ok');

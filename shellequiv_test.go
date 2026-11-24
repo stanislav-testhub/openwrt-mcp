@@ -174,7 +174,8 @@ func TestDenyShellExecIsAGateWhateverTheGrant(t *testing.T) {
 }
 
 // A crontab write, procd's service.set/add and a managed path write run code of the caller's
-// choosing as root: the chat and LuCI-confirm gates must treat them as a root shell (audit 6.7).
+// choosing as root, and LuCI's setPassword sets root's login password: the chat and LuCI-confirm
+// gates must treat them as a root shell (audit 6.7; setPassword was confirmed on an OpenWrt 25.12 VM).
 func TestRootCodeScopesOfOtherToolsAreShellEquivalent(t *testing.T) {
 	for _, c := range []struct {
 		tool, scope, want string
@@ -184,6 +185,8 @@ func TestRootCodeScopesOfOtherToolsAreShellEquivalent(t *testing.T) {
 		{"managed_file", "crontab.write", "crontab.write"}, {"managed_file", "crontab.restore", "crontab.restore"},
 		{"managed_file", "crontab.*", "crontab.write"}, {"managed_file", "*", "crontab.write"},
 		{"managed_file", "path.write", "path.write"}, {"managed_file", "*.write", "path.write"},
+		{"ubus_call", "luci.setPassword", "luci.setPassword"}, {"ubus_call", "luci.*", "luci.setPassword"},
+		{"ubus_call", "luci.set*", "luci.setPassword"}, {"ubus_call", "*", "luci.setPassword"},
 	} {
 		if hit := shellEquivalentNames([]string{c.tool}, []string{c.scope}); !contains(hit, c.want) {
 			t.Errorf("%s on %q: reported %v, want %s", c.tool, c.scope, hit, c.want)
@@ -192,6 +195,7 @@ func TestRootCodeScopesOfOtherToolsAreShellEquivalent(t *testing.T) {
 	for _, c := range []struct{ tool, scope string }{
 		{"ubus_call", "service.list"}, {"managed_file", "crontab.read"}, {"managed_file", "dnsmasq.write"},
 		{"managed_file", "*.read"}, {"managed_file", "hosts.*"}, {"service_control", "*"},
+		{"ubus_call", "luci.getVersion"}, {"ubus_call", "luci-rpc.*"},
 	} {
 		if hit := shellEquivalentNames([]string{c.tool}, []string{c.scope}); len(hit) != 0 {
 			t.Errorf("%s on %q cannot run code but was reported as %v", c.tool, c.scope, hit)

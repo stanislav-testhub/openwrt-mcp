@@ -446,7 +446,7 @@ func TestOperatorBreadthGrantsThePresetAndOnlyForToolsItHolds(t *testing.T) {
 
 func TestARootCodeScopeOfAnotherToolNeedsAnExplicitConfirmation(t *testing.T) {
 	r := newRig(t)
-	for _, c := range [][2]string{{"managed_file", "crontab.write"}, {"ubus_call", "service.set"}} {
+	for _, c := range [][2]string{{"managed_file", "crontab.write"}, {"ubus_call", "service.set"}, {"ubus_call", "luci.setPassword"}} {
 		q := r.open("claude", c[0], c[1])
 		r.fails("decide", map[string]any{"id": q.ID, "decision": "allow"}, "root shell")
 		if len(r.config().Policies) != 0 {

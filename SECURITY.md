@@ -87,8 +87,9 @@ SSH key to the bridge. *Push hook* sends redacted request details to scripts tha
 you do not control sees them. *Approve in chat* relays the answer through the client, so a client or agent that
 auto-answers prompts would grant itself; it never covers root-shell tools or *Permit all*, nor a tool the
 client has behind `mfa_tools`. Root-shell here includes the other routes to root code: `ubus_call` on
-`file.exec`, `service.set` or `service.add`, and `managed_file` on `crontab.write`, `crontab.restore`,
-`path.write` or `path.restore` (and globs that cover them).
+`file.exec`, `service.set`, `service.add` or `luci.setPassword` (it sets root's login password), and
+`managed_file` on `crontab.write`, `crontab.restore`, `path.write` or `path.restore` (and globs that cover
+them).
 
 Limits you must accept:
 
