@@ -83,7 +83,7 @@ func readOnlyCovers(tool string, scopes []string) bool {
 	}
 	for _, b := range presets["readonly"] {
 		if slices.Contains(b.tools, tool) {
-			if _, ok := firstUncovered(b.scopes, scopes); ok {
+			if _, ok := firstUncovered(tool, b.scopes, scopes); ok {
 				return true
 			}
 		}

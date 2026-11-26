@@ -420,7 +420,7 @@ func (c *Config) authorise(client, tool string, scopes []string, now time.Time) 
 		sawClientTool = true
 		live = append(live, p.Scopes)
 		livePol = append(livePol, p)
-		if miss, ok := firstUncovered(p.Scopes, scopes); !ok {
+		if miss, ok := firstUncovered(tool, p.Scopes, scopes); !ok {
 			uncovered = miss
 			continue
 		}
@@ -436,7 +436,7 @@ func (c *Config) authorise(client, tool string, scopes []string, now time.Time) 
 		for _, sc := range scopes {
 			covered := false
 			for _, globs := range live {
-				covered = covered || matchAny(globs, sc)
+				covered = covered || toolScopeCovered(tool, globs, sc)
 			}
 			if !covered {
 				missing = append(missing, sc)
@@ -447,7 +447,7 @@ func (c *Config) authorise(client, tool string, scopes []string, now time.Time) 
 			// section from one approval, its options from another). Charge the first policy that
 			// covers anything.
 			for _, p := range livePol {
-				if coversAny(p.Scopes, scopes) {
+				if coversAny(tool, p.Scopes, scopes) {
 					if !p.takeToken(now) {
 						return nil, fmt.Sprintf("rate limit: policy for %q allows %d calls/min to %s", client, p.MaxPerMin, tool), ""
 					}
@@ -461,29 +461,46 @@ func (c *Config) authorise(client, tool string, scopes []string, now time.Time) 
 		if len(missing) > 1 {
 			what = fmt.Sprintf("%d of its scopes, first %q", len(missing), missing[0])
 		}
+		flag, note := rootCodeNote(tool, missing)
 		return nil, fmt.Sprintf("denied: %s is granted to %q but no policy scope covers %s\n"+
-			"  grant it: openwrt-mcp allow %s %s '%s' 60m", tool, client, what, client, tool, all), all
+			"  grant it: openwrt-mcp allow %s %s '%s' 60m%s%s", tool, client, what, client, tool, all, flag, note), all
 	}
 	all := orStar(strings.Join(scopes, " "))
+	flag, note := rootCodeNote(tool, scopes)
 	return nil, fmt.Sprintf("denied: no policy grants %s to %q\n"+
-		"  grant it: openwrt-mcp allow %s %s '%s' 60m", tool, client, client, tool, all), all
+		"  grant it: openwrt-mcp allow %s %s '%s' 60m%s%s", tool, client, client, tool, all, flag, note), all
 }
 
-// coversAny reports whether the globs cover at least one of the scopes.
-func coversAny(globs, scopes []string) bool {
+// rootCodeNote explains a denial of a uci_apply scope that names a program root runs: a broad
+// grant does not cover it, and the grant that does is a root shell.
+func rootCodeNote(tool string, scopes []string) (flag, note string) {
+	if tool != "uci_apply" {
+		return "", ""
+	}
+	for _, sc := range scopes {
+		if _, ok := uciRootCodeOption(sc); ok {
+			return " --shell-equivalent", fmt.Sprintf("\n  %s names a program root runs: only a grant that names the option covers it, "+
+				"and that grant is a root shell", sc)
+		}
+	}
+	return "", ""
+}
+
+// coversAny reports whether the globs cover at least one of the scopes of tool.
+func coversAny(tool string, globs, scopes []string) bool {
 	for _, s := range scopes {
-		if matchAny(globs, s) {
+		if toolScopeCovered(tool, globs, s) {
 			return true
 		}
 	}
 	return false
 }
 
-// firstUncovered returns the first scope not matched by any glob. ok is true only when
+// firstUncovered returns the first scope of tool not covered by any glob. ok is true only when
 // every scope is covered (vacuously true for an empty scope list).
-func firstUncovered(globs, scopes []string) (string, bool) {
+func firstUncovered(tool string, globs, scopes []string) (string, bool) {
 	for _, s := range scopes {
-		if !matchAny(globs, s) {
+		if !toolScopeCovered(tool, globs, s) {
 			return s, false
 		}
 	}

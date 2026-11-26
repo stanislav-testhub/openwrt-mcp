@@ -69,6 +69,46 @@ config policy
 	}
 }
 
+// A policy that holds every call for a yes says so in both forms of status, as `policies` does:
+// without it the owner reads a grant and does not learn why each call still waits.
+func TestStatusShowsWhichCallsWaitForAYes(t *testing.T) {
+	dir := t.TempDir()
+	cfg := statusFile(t, dir, "config", `
+config server
+	option listen '127.0.0.1:9'
+	option audit '`+dir+`/audit.jsonl'
+
+config policy
+	option client 'claude-code'
+	list tools 'uci_apply'
+	list tools 'exec'
+	list scopes '*'
+	list approve_tools 'exec'
+	list approve_scopes 'firewall.*'
+	option enabled '1'
+`)
+	out := captureStdout(t, func() {
+		if err := runStatus(cfg, dir, 0, true, false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	var rep statusReport
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if p := rep.Policies[0]; fmt.Sprint(p.ApproveTools, p.ApproveScopes) != "[exec] [firewall.*]" {
+		t.Errorf("approve = %v %v, want [exec] [firewall.*]", p.ApproveTools, p.ApproveScopes)
+	}
+	text := captureStdout(t, func() {
+		if err := runStatus(cfg, dir, 0, false, false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(text, "approve: tools exec; scopes firewall.*") {
+		t.Errorf("the text status does not say which calls wait for a yes:\n%s", text)
+	}
+}
+
 // Credential material must not reach a browser. This is the test that would catch someone
 // helpfully adding a digest field to clientReport later.
 func TestStatusNeverExposesTokenMaterial(t *testing.T) {

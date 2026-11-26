@@ -24,7 +24,7 @@ func (c *Config) needsApproval(client, tool string, scopes []string, now time.Ti
 		if !p.Enabled || p.Client != client || (!p.Expires.IsZero() && now.After(p.Expires)) {
 			continue
 		}
-		if contains(p.ApproveTools, tool) || contains(p.ApproveTools, "*") || coversAny(p.ApproveScopes, scopes) {
+		if contains(p.ApproveTools, tool) || contains(p.ApproveTools, "*") || coversAny("", p.ApproveScopes, scopes) {
 			return true
 		}
 	}
@@ -40,7 +40,7 @@ func (c *Config) mfaPolicy(client, tool string, scopes []string, now time.Time) 
 		if !p.Enabled || p.Client != client || !contains(p.Tools, tool) || (!p.Expires.IsZero() && now.After(p.Expires)) {
 			continue
 		}
-		if p.NeedsMFA(tool) && (len(scopes) == 0 || coversAny(p.Scopes, scopes)) {
+		if p.NeedsMFA(tool) && (len(scopes) == 0 || coversAny("", p.Scopes, scopes)) {
 			return p
 		}
 	}

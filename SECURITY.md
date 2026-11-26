@@ -89,13 +89,20 @@ auto-answers prompts would grant itself; it never covers root-shell tools or *Pe
 client has behind `mfa_tools`. Root-shell here includes the other routes to root code: `ubus_call` on
 `file.exec`, `service.set`, `service.add` or `luci.setPassword` (it sets root's login password), and
 `managed_file` on `crontab.write`, `crontab.restore`, `path.write` or `path.restore` (and globs that cover
-them).
+them), and `uci_apply` on a UCI option that names a program root runs: ttyd's `command`, pppd's and OpenVPN's
+scripts in `network` and `openvpn`, fw4's include `path`, `dhcpscript`, `leasetrigger`, uhttpd's interpreter and
+handler prefixes, ddns's `update_script` and `ip_script`, watchcat's `script`. Such an option is covered only by a
+grant whose last part names it (`ttyd.*.command`): `dhcp.*`, `*` and `@operator` do not grant it.
 
 Limits you must accept:
 
 
 - **`exec` is a root shell by design,** and so is `ubus_call` on a broad object. Grant them for a
-  working session, not for good. `@operator` includes writes to `dropbear`, `rpcd` and `uhttpd`.
+  working session, not for good. `@operator` includes writes to `dropbear` and `uhttpd` (not the
+  options above that name a program), and `pkg_change`: a package from the configured feeds runs its
+  install scripts as root, and the client picks the package, not the code. The list of program
+  options is a floor too: an add-on not on it, or a file such an option points at that another
+  grant can write, is not caught.
   An `exec` grant for `sh`, `find`, `awk`, `env`, `ssh`, `apk` or any other program that runs
   programs is the same shell under a harmless name, so `allow` refuses it without
   `--shell-equivalent`, judging by base name and by glob, and `policies` and `status` mark such

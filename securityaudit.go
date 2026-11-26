@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -317,8 +318,25 @@ func checkLuci(sn *snapshot) ([]finding, error) {
 				"the web server listens on every address, so only the firewall keeps it off the internet",
 				"uhttpd."+sec+" listens on "+strings.Join(all, " ")))
 		}
+		if home := uh.get(sec, "home"); home != "" && webRootHoldsState(home) {
+			out = append(out, newFinding("luci-home-state", sevMedium,
+				"the web server's document root holds openwrt-mcp's policy or state; uhttpd runs as root, so only the file modes keep the tokens and the audit log from being served",
+				"uhttpd."+sec+".home="+home))
+		}
 	}
 	return out, nil
+}
+
+// webRootHoldsState reports whether a uhttpd document root contains, or lies inside, the policy
+// file or the state directory (audit 6.7: a uci_apply on uhttpd.*.home was accepted with no word).
+func webRootHoldsState(home string) bool {
+	h := path.Clean("/" + home)
+	for _, p := range []string{defaultConfigPath, defaultStatePath} {
+		if h == "/" || h == p || strings.HasPrefix(p, h+"/") || strings.HasPrefix(h, p+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func checkUPnP(sn *snapshot) ([]finding, error) {

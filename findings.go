@@ -94,6 +94,7 @@ var findingHints = map[string]findingHint{
 	"ssh-password-auth":       {"set PasswordAuth off with uci_apply (dry_run first) once a key login works, in a second session", docDropbear},
 	"luci-wan":                {"remove the WAN rule with uci_apply (dry_run first): LuCI belongs on the LAN only", docLuciSec},
 	"luci-all-addresses":      {"bind uhttpd to the LAN address with uci_apply (dry_run first): listen_http and listen_https", docLuciSec},
+	"luci-home-state":         {"point uhttpd home back at /www with uci_apply (dry_run first); serve other files from a directory of their own", docLuciSec},
 	"upnp-on":                 {"disable upnpd with uci_apply (dry_run first) unless a device needs it", docUPnP},
 	"wps-on":                  {"remove wps_pushbutton from the wifi-iface with uci_apply (dry_run first)", docWifi},
 	"ssid-open":               {"enable encryption with uci_apply (dry_run first): owe for a guest network, sae-mixed or psk2 otherwise", docWifiEnc},

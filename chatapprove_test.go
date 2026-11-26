@@ -248,6 +248,10 @@ func TestChatNeverAsksForARootCodeScopeOfAnotherTool(t *testing.T) {
 	s = chatServer(t, chatOn)
 	heldStill(t, s, connectChat(t, s, "c", accept1h), "ubus_call",
 		map[string]any{"object": "service", "method": "set", "args": map[string]any{"name": "x"}}, 0)
+	// A UCI option that names the program root runs (audit 6.7): ttyd's command on a port is a shell.
+	s = chatServer(t, chatOn)
+	heldStill(t, s, connectChat(t, s, "c", accept1h), "uci_apply", map[string]any{"dry_run": true, "changes": []any{
+		map[string]any{"config": "ttyd", "section": "cfg1", "option": "command", "value": "/bin/sh"}}}, 0)
 }
 
 // The SDK client validates the enum before answering, so a rogue client is simulated by handing

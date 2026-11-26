@@ -72,6 +72,10 @@ type policyReport struct {
 
 	// ShellEquivalent names what the grant lets the client run that is as good as a root shell.
 	ShellEquivalent []string `json:"shell_equivalent,omitempty"`
+
+	// ApproveTools and ApproveScopes are what of this grant still waits for a yes on each call (6.1).
+	ApproveTools  []string `json:"approve_tools,omitempty"`
+	ApproveScopes []string `json:"approve_scopes,omitempty"`
 }
 
 type auditRow struct {
@@ -107,6 +111,7 @@ func policyReports(cfg *Config, now time.Time, perClient map[string]int) []polic
 			Index:  perClient[p.Client],
 			Client: p.Client, Tools: p.Tools, Scopes: p.Scopes,
 			MaxPerMin: p.MaxPerMin, Enabled: p.Enabled, ShellEquivalent: p.shellEquivalent(),
+			ApproveTools: p.ApproveTools, ApproveScopes: p.ApproveScopes,
 		}
 		if !p.Expires.IsZero() {
 			pr.Expires = p.Expires.Format(time.RFC3339)
@@ -297,6 +302,9 @@ func writeStatusText(w io.Writer, r statusReport, all bool) error {
 			p.Client, strings.Join(p.Tools, ","), strings.Join(p.Scopes, " "), p.MaxPerMin, exp)
 		if len(p.ShellEquivalent) > 0 {
 			fmt.Fprintf(w, "    shell-equivalent: %s (a root shell)\n", describeShellEquivalent(p.ShellEquivalent))
+		}
+		if len(p.ApproveTools)+len(p.ApproveScopes) > 0 {
+			fmt.Fprintf(w, "    approve: tools %s; scopes %s (each call waits for a yes)\n", orDash(p.ApproveTools), orDash(p.ApproveScopes))
 		}
 	}
 	if hidden > 0 {

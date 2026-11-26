@@ -455,6 +455,24 @@ func TestARootCodeScopeOfAnotherToolNeedsAnExplicitConfirmation(t *testing.T) {
 	}
 }
 
+// A UCI option that names the program root runs is granted only by name (a family or tool-wide
+// grant would not cover it) and behind the confirmation (audit 6.7).
+func TestAProgramOptionIsGrantedOnlyByNameAndBehindTheConfirmation(t *testing.T) {
+	r := newRig(t)
+	q := r.open("claude", "uci_apply", "ttyd.cfg1.command")
+	for _, b := range []string{"family", "tool", "operator"} {
+		r.fails("decide", map[string]any{"id": q.ID, "decision": "allow", "breadth": b, "confirm": true}, "only the exact grant covers it")
+	}
+	r.fails("decide", map[string]any{"id": q.ID, "decision": "allow"}, "root shell")
+	if len(r.config().Policies) != 0 {
+		t.Fatal("a program option was granted without confirmation")
+	}
+	r.ok("decide", map[string]any{"id": q.ID, "decision": "allow", "confirm": true})
+	if !r.allowed("claude", "uci_apply", "ttyd.cfg1.command") {
+		t.Error("the confirmed grant does not cover the call")
+	}
+}
+
 func TestARootShellGrantNeedsAnExplicitConfirmation(t *testing.T) {
 	r := newRig(t)
 	q := r.open("claude", "exec", "sh")

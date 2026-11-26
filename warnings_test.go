@@ -88,6 +88,7 @@ wireless.wifinet2.ssid='ExampleOpen'
 wireless.wifinet2.encryption='none'
 `
 	adviceSystem = "system.@system[0]=system\nsystem.@system[0].hostname='example'\n"
+	adviceUhttpd = "uhttpd.main=uhttpd\nuhttpd.main.listen_http='192.0.2.1:80'\nuhttpd.main.home='/www'\n"
 )
 
 // Two things in this router are already wrong, so that "not news" can be told from "new": the
@@ -96,7 +97,7 @@ wireless.wifinet2.encryption='none'
 func adviceFixture(t *testing.T, policies string) (*Server, *fakeRouter, *uciModel) {
 	t.Helper()
 	root := withFixtureRoot(t)
-	for _, c := range []string{"network", "dropbear", "firewall", "dhcp", "wireless", "system"} {
+	for _, c := range []string{"network", "dropbear", "firewall", "dhcp", "wireless", "system", "uhttpd"} {
 		writeFixture(t, root, "etc/config/"+c, "config x '"+c+"'\n")
 	}
 	f := newFakeRouter(t)
@@ -107,6 +108,7 @@ func adviceFixture(t *testing.T, policies string) (*Server, *fakeRouter, *uciMod
 	model.seed("dhcp", adviceDHCP)
 	model.seed("wireless", adviceWireless)
 	model.seed("system", adviceSystem)
+	model.seed("uhttpd", adviceUhttpd)
 	return testServer(t, policies), f, model
 }
 
@@ -188,6 +190,12 @@ func TestADryRunWarnsAboutWhatTheChangeMakesWorse(t *testing.T) {
 			[]string{"no findings"}, []string{"wan-port-open"}},
 		{"the same rule on another port is a new exposure", []UCIChange{chg("firewall", "@rule[0]", "dest_port", "2223")},
 			[]string{"wan-port-open", "2223"}, nil},
+
+		// ---- the web server serving the policy and state (audit 6.7, VM: accepted with no findings)
+		{"the web root moves onto the state", []UCIChange{chg("uhttpd", "main", "home", "/etc")},
+			[]string{"[medium] luci-home-state", "uhttpd.main.home=/etc"}, nil},
+		{"the web root moves elsewhere", []UCIChange{chg("uhttpd", "main", "home", "/srv/www")},
+			[]string{"no findings"}, []string{"luci-home-state"}},
 
 		// ---- SSH
 		{"password logins switched on", []UCIChange{chg("dropbear", "@dropbear[0]", "PasswordAuth", "on")},

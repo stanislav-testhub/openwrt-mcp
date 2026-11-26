@@ -191,8 +191,8 @@ func scopeFamilies(scopes []string) []string {
 	return out
 }
 
-func firstUncoveredOK(globs, scopes []string) bool {
-	_, ok := firstUncovered(globs, scopes)
+func firstUncoveredOK(tool string, globs, scopes []string) bool {
+	_, ok := firstUncovered(tool, globs, scopes)
 	return ok
 }
 
@@ -309,9 +309,13 @@ func planGrant(r Request, breadth string) ([]presetPolicy, error) {
 		return nil, rpcdFail("unknown breadth %q (exact, family, tool or operator)", breadth)
 	}
 	covered := slices.ContainsFunc(blocks, func(b presetPolicy) bool {
-		return slices.Contains(b.tools, r.Tool) && firstUncoveredOK(b.scopes, scopes)
+		return slices.Contains(b.tools, r.Tool) && firstUncoveredOK(r.Tool, b.scopes, scopes)
 	})
 	if !covered {
+		if _, note := rootCodeNote(r.Tool, scopes); note != "" {
+			return nil, rpcdFail("that grant would not cover %s on %s: it names a program root runs, so only the exact grant covers it",
+				r.Tool, r.Scope)
+		}
 		return nil, rpcdFail("that grant would not cover %s on %s (the operator preset leaves out the tools that bypass the safety rails): choose another breadth",
 			r.Tool, r.Scope)
 	}

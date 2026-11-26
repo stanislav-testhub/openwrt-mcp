@@ -200,6 +200,16 @@ func TestAuditFindings(t *testing.T) {
 			a.uhttpd = "uhttpd.main=uhttpd\nuhttpd.main.listen_http='0.0.0.0:80'\nuhttpd.main.listen_https='[::]:443'\n"
 		}, "luci-all-addresses", sevLow, "0.0.0.0:80"},
 		{"web interface on a bare port", func(a *auditFixture) { a.uhttpd = "uhttpd.main=uhttpd\nuhttpd.main.listen_http='80'\n" }, "luci-all-addresses", sevLow, "80"},
+		// audit 6.7: uhttpd runs as root, so only the file modes keep the tokens and the audit log off the web.
+		{"web root holds the policy and state", func(a *auditFixture) {
+			a.uhttpd = "uhttpd.main=uhttpd\nuhttpd.main.listen_http='192.168.1.1:80'\nuhttpd.main.home='/etc'\n"
+		}, "luci-home-state", sevMedium, "home=/etc"},
+		{"web root is the whole filesystem", func(a *auditFixture) {
+			a.uhttpd = "uhttpd.main=uhttpd\nuhttpd.main.listen_http='192.168.1.1:80'\nuhttpd.main.home='/www/../'\n"
+		}, "luci-home-state", sevMedium, "home=/www/../"},
+		{"web root inside the state directory", func(a *auditFixture) {
+			a.uhttpd = "uhttpd.main=uhttpd\nuhttpd.main.listen_http='192.168.1.1:80'\nuhttpd.main.home='/etc/openwrt-mcp/history'\n"
+		}, "luci-home-state", sevMedium, "/etc/openwrt-mcp/history"},
 		{"upnp enabled", func(a *auditFixture) { a.upnpd = "upnpd.config=upnpd\nupnpd.config.enabled='1'\n" }, "upnp-on", sevMedium, "enabled"},
 		{"wps push button on", wifi("kids", "wireless.kids.mode='ap'\nwireless.kids.ssid='Kids'\nwireless.kids.encryption='psk2'\nwireless.kids.network='lan'\nwireless.kids.wps_pushbutton='1'\n"), "wps-on", sevMedium, "kids"},
 		{"open network on the lan", wifi("cafe", "wireless.cafe.ssid='Cafe'\nwireless.cafe.encryption='none'\nwireless.cafe.network='lan'\n"), "ssid-open", sevHigh, "Cafe"},
@@ -253,6 +263,9 @@ func TestAuditStaysQuietOnTheSafeSideOfEveryLine(t *testing.T) {
 			a.dropbear = "dropbear.main=dropbear\ndropbear.main.PasswordAuth='off'\ndropbear.main.RootPasswordAuth='on'\n"
 		}},
 		{"upnp not installed", func(a *auditFixture) { a.upnpInstalled = false }},
+		{"web root elsewhere", func(a *auditFixture) {
+			a.uhttpd = "uhttpd.main=uhttpd\nuhttpd.main.listen_http='192.168.1.1:80'\nuhttpd.main.home='/srv/etc'\n"
+		}},
 		{"wps off", wifi("ok", "wireless.ok.ssid='Ok'\nwireless.ok.encryption='psk2'\nwireless.ok.network='lan'\nwireless.ok.wps_pushbutton='0'\n")},
 		{"wps on a disabled network", wifi("off", "wireless.off.ssid='Off'\nwireless.off.encryption='psk2'\nwireless.off.network='lan'\nwireless.off.wps_pushbutton='1'\nwireless.off.disabled='1'\n")},
 		{"open network that is disabled", wifi("g", "wireless.g.ssid='G'\nwireless.g.encryption='none'\nwireless.g.network='guest'\nwireless.g.disabled='1'\n")},

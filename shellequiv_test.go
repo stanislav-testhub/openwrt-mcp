@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 // ROADMAP 3.7. The names below are the spec, written out here and not read from the table in
@@ -208,5 +209,120 @@ func TestRootCodeScopesOfOtherToolsAreShellEquivalent(t *testing.T) {
 				t.Errorf("preset %s block %v is shell-equivalent: %v", name, b.tools, hit)
 			}
 		}
+	}
+}
+
+// UCI options that make root run a program the client names (audit 6.7, the deferred unit). The
+// spec is written out here and checked against each package's init script or netifd handler on
+// OpenWrt master and 24.10: ttyd's command line, pppd's connect/disconnect/pppd_options (run with
+// sh), OpenVPN's script hooks (in its own config on 24.10, in a network interface on master),
+// fw4's script include, dnsmasq's dhcpscript, odhcpd's leasetrigger, uhttpd's interpreter and
+// handler prefixes, ddns's update_script (sourced) and ip_script (eval'd), watchcat's run_script.
+var specRootCodeUCI = map[string][]string{
+	"ttyd":     {"command"},
+	"network":  {"pppd_options", "connect", "disconnect", "up", "down", "route_up", "route_pre_down", "ipchange", "client_connect", "client_disconnect", "client_crresponse", "learn_address", "auth_user_pass_verify", "tls_verify", "tls_crypt_v2_verify", "script_security", "config"},
+	"openvpn":  {"up", "down", "route_up", "route_pre_down", "ipchange", "client_connect", "client_disconnect", "client_crresponse", "learn_address", "auth_user_pass_verify", "tls_verify", "tls_crypt_v2_verify", "script_security", "config"},
+	"firewall": {"path"},
+	"dhcp":     {"dhcpscript", "leasetrigger"},
+	"uhttpd":   {"interpreter", "cgi_prefix", "lua_prefix", "lua_handler", "ucode_prefix"},
+	"ddns":     {"update_script", "ip_script"},
+	"watchcat": {"script"},
+}
+
+func TestRootCodeUCIOptionsArePinned(t *testing.T) {
+	flat := func(m map[string][]string) string {
+		var out []string
+		for c, opts := range m {
+			for _, o := range opts {
+				out = append(out, c+"."+o)
+			}
+		}
+		sort.Strings(out)
+		return strings.Join(out, " ")
+	}
+	if got, want := flat(rootCodeUCI), flat(specRootCodeUCI); got != want {
+		t.Errorf("the table and the spec differ (adding an option is a decision: update both)\n table %s\n spec  %s", got, want)
+	}
+}
+
+// A grant that names a program-running option is a root shell; a broad glob is not, because it
+// does not cover the option at all (TestARootCodeUCIOptionNeedsAGrantThatNamesIt).
+func TestAUCIGrantThatNamesAProgramOptionIsShellEquivalent(t *testing.T) {
+	for _, c := range []struct{ scope, want string }{
+		{"ttyd.*.command", "ttyd.*.command"}, {"ttyd.cfg1.command", "ttyd.*.command"},
+		{"ttyd.@ttyd[0].command", "ttyd.*.command"}, {"*.command", "ttyd.*.command"},
+		{"dhcp.lan.dhcpscript", "dhcp.*.dhcpscript"}, {"dhcp.odhcpd.leasetrigger", "dhcp.*.leasetrigger"},
+		{"*.leasetrigger", "dhcp.*.leasetrigger"}, {"firewall.*.path", "firewall.*.path"},
+		{"network.wan.pppd_options", "network.*.pppd_options"}, {"net*.vpn.up", "network.*.up"},
+		{"uhttpd.main.interpreter", "uhttpd.*.interpreter"}, {"ddns.*.ip_script", "ddns.*.ip_script"},
+	} {
+		if hit := shellEquivalentNames([]string{"uci_apply"}, []string{c.scope}); !contains(hit, c.want) {
+			t.Errorf("uci_apply on %q: reported %v, want %s", c.scope, hit, c.want)
+		}
+	}
+	for _, scope := range []string{
+		"*", "dhcp.*", "ttyd.*", "ttyd.*.comm*", "ttyd.*.*", "*.*", "ttyd.cfg1", "ttyd.cfg1.port",
+		"dhcp.lan.start", "firewall.*.name", "wireless.*.disabled", "system.*.command", "sqm.*.script",
+	} {
+		if hit := shellEquivalentNames([]string{"uci_apply"}, []string{scope}); len(hit) != 0 {
+			t.Errorf("uci_apply on %q does not cover a program option but was reported as %v", scope, hit)
+		}
+	}
+	// Reading the option runs nothing.
+	if hit := shellEquivalentNames([]string{"uci_get"}, []string{"ttyd.*.command"}); len(hit) != 0 {
+		t.Errorf("uci_get on a program option was reported as %v", hit)
+	}
+}
+
+// A glob covers a program option only when it names it: `dhcp.*`, `*` and @operator's uci_apply
+// '*' stopped silently granting the program root runs, and the grant that does name it is the one
+// the shell gates see. Every other scope is matched as before.
+func TestARootCodeUCIOptionNeedsAGrantThatNamesIt(t *testing.T) {
+	covers := func(tool, glob, scope string) bool {
+		cfg := &Config{Policies: []*Policy{{Client: "c", Tools: []string{tool}, Scopes: []string{glob}, MaxPerMin: 100, Enabled: true}}}
+		ok, _ := cfg.Authorise("c", tool, []string{scope}, time.Now())
+		return ok
+	}
+	for _, c := range []struct {
+		glob, scope string
+		want        bool
+	}{
+		{"*", "ttyd.cfg1.command", false}, {"ttyd.*", "ttyd.cfg1.command", false},
+		{"ttyd.*.comm*", "ttyd.cfg1.command", false}, {"*.*", "ttyd.cfg1.command", false},
+		{"dhcp.*", "dhcp.lan.dhcpscript", false}, {"dhcp.*", "dhcp.@dnsmasq[0].dhcpscript", false},
+		{"ttyd.*.command", "ttyd.cfg1.command", true}, {"ttyd.cfg1.command", "ttyd.cfg1.command", true},
+		{"*.command", "ttyd.cfg1.command", true}, {"dhcp.*.dhcpscript", "dhcp.@dnsmasq[0].dhcpscript", true},
+		{"ttyd.cfg2.command", "ttyd.cfg1.command", false},
+		// everything else as before
+		{"*", "ttyd.cfg1.port", true}, {"dhcp.*", "dhcp.lan.start", true}, {"*", "ttyd.cfg1", true},
+		{"*", "ttyd", true}, {"*", "system.@system[0].command", true},
+	} {
+		if got := covers("uci_apply", c.glob, c.scope); got != c.want {
+			t.Errorf("uci_apply grant %q on %q: allowed=%v, want %v", c.glob, c.scope, got, c.want)
+		}
+	}
+	if !covers("uci_get", "*", "ttyd.cfg1.command") {
+		t.Error("a uci_get grant on '*' no longer reads a program option")
+	}
+	// The denial names the option and says what a grant for it is.
+	cfg := &Config{Policies: []*Policy{{Client: "c", Tools: []string{"uci_apply"}, Scopes: []string{"*"}, MaxPerMin: 100, Enabled: true}}}
+	_, why := cfg.Authorise("c", "uci_apply", []string{"ttyd.cfg1.command"}, time.Now())
+	for _, w := range []string{"ttyd.cfg1.command", "--shell-equivalent", "names a program"} {
+		if !strings.Contains(why, w) {
+			t.Errorf("the denial does not mention %q:\n%s", w, why)
+		}
+	}
+	// @operator keeps every ordinary write and loses the program options.
+	blocks, _ := expandPreset("@operator")
+	var pols []*Policy
+	for _, b := range blocks {
+		pols = append(pols, &Policy{Client: "c", Tools: b.tools, Scopes: b.scopes, MaxPerMin: 100, Enabled: true})
+	}
+	op := &Config{Policies: pols}
+	if ok, _ := op.Authorise("c", "uci_apply", []string{"dhcp.lan.start"}, time.Now()); !ok {
+		t.Error("@operator no longer covers an ordinary uci write")
+	}
+	if ok, _ := op.Authorise("c", "uci_apply", []string{"ttyd.cfg1.command"}, time.Now()); ok {
+		t.Error("@operator covers ttyd's command, a root shell on a port")
 	}
 }
