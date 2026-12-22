@@ -1,4 +1,4 @@
-# Design note: per-call approval (v2.0)
+# Design note: per-call approval (planned as 2.0, released in 1.9.1)
 
 Status: built and tested (policy, store, gate, chat, rpcd `decide`, `approve|deny`); the LuCI page and widget have a card for it. Not run on a router. Roadmap entry: [6.1](../ROADMAP.md#61-per-call-approval).
 Builds on [approve from the router](luci-approvals.md) (Milestone 8) and the second factor (1.5).

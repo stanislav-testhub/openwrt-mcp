@@ -86,7 +86,7 @@ as the timeout or `dry_run`, is left out), and grants nothing by scope. The text
 checked. The page shows the whole call, with quotes, backslashes and invisible characters escaped so that two different
 commands never look the same; one over 4096 bytes is refused, not cut. A value the redaction rules hide shows as
 `<redacted>`, and the hash covers the real one. The exact command does not pin what it runs: a script the client may
-edit is as good as a shell. A binary older than 2.0 does not know `calls` and grants such a block nothing.
+edit is as good as a shell. A binary older than 1.9.1 does not know `calls` and grants such a block nothing.
 
 `uci_confirm` and `uci_rollback` need no grant, because the tool accepts only the token of the client's own change.
 They keep or undo what the owner already allowed. `approve_tools` and `mfa_tools` on them still hold.

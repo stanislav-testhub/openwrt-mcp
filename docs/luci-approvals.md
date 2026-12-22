@@ -86,7 +86,7 @@ A denial today is a line in `audit.jsonl` with no id. v1.6 turns it into a **req
 | `created`, `expires` | now, now + `request_ttl` |
 | `state` | `open` → `allowed` / `denied` / `expired` |
 
-- **One request per client** (2.0): it holds `items`, each a tool with its scopes, or one exact root call. A further
+- **One request per client** (1.9.1): it holds `items`, each a tool with its scopes, or one exact root call. A further
   refused call joins it; one already listed only updates `last_seen`. `rev` counts the changes to the list. An answer
   names the `rev` it is for, and is refused with the code `changed` when the list has grown since.
 - **Caps**: 30 items per request, 50 requests in all. Over the cap, the call is denied as today with no new request.
@@ -127,7 +127,7 @@ capped at 200 characters.
 
 ### Grant breadth
 
-Since 2.0 a request with several items, or with a root call, is granted exactly as listed: one policy block per ordinary
+Since 1.9.1 a request with several items, or with a root call, is granted exactly as listed: one policy block per ordinary
 item and one block with `list calls` for the root calls, all in one write. `skip_root` grants the ordinary items and
 refuses the root calls. The rest of this section is about a request for one ordinary permission.
 
@@ -139,7 +139,7 @@ it, from narrowest to widest:
 3. this tool on every scope;
 4. the `@operator` preset.
 
-Durations: 15 min, 1 hour, **4 hours** (the page's default since 2.0; a call to `decide` without one gets 1 hour), 8 hours, 1 day, 7 days. "Never" is available only on the *Permissions* tab,
+Durations: 15 min, 1 hour, **4 hours** (the page's default since 1.9.1; a call to `decide` without one gets 1 hour), 8 hours, 1 day, 7 days. "Never" is available only on the *Permissions* tab,
 not in the request card. Every grant is written with `appendPolicy` and `replaceExpired`, the same code as the CLI,
 so the shell-equivalent check (3.7) applies: a request for `exec sh` shows the root-shell warning and needs a
 second confirmation.

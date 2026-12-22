@@ -18,7 +18,7 @@ import (
 //
 // Released under the MIT Licence. See the LICENSE file.
 
-var version = "1.9.0"
+var version = "1.9.1"
 
 const sourceURL = "https://github.com/stanislav-testhub/openwrt-mcp (based on github.com/GlassOnTin/openwrt-mcp)"
 

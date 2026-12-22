@@ -1040,7 +1040,7 @@ It is numbered 10 so that existing references keep their meaning; it ships befor
 
 ---
 
-## Milestone 6: Operate (v2.0)
+## Milestone 6: Operate (planned as v2.0; what is done ships in 1.9.1)
 
 Starts with a design note in `docs/`, because approval interacts with policies and the second factor.
 
@@ -1153,7 +1153,7 @@ part of the deny floor.
 
 ### 6.7 Security review of the whole code
 
-Added for 2.0.0: a major release is where a full review belongs, and this project is root on a network device.
+Added when this milestone was planned as 2.0.0; released in 1.9.1. This project is root on a network device.
 
 - **Ships.** A review of every code path that reaches the router or the owner's decisions, written up as findings with a fix or an accepted-risk note each:
   - the policy gate end to end (`authorise`, floor, rules, approval, MFA) and the order they run in;

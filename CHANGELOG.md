@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased -- 2.0.0
+## 1.9.1 -- fewer questions, per-call approval, security fixes
+
+**Security release: update from 1.9.0 or older.** The LuCI page could run script that an MCP client put into a request (see *Security*). It also changes behaviour, so read the *Behaviour* lines under *Changed* first; in short: some grants that `*`, `<config>.*` and `@operator` used to give now have to name the option, a policy file that does not load grants nothing, and a newly connected client may make small changes. Existing clients keep their policies.
 
 Added
 - **One task, one approval.** A client has one open request for grants, and everything it lacks joins it: one message, one card, one answer (it was one request per tool and scope, at most 5). `request_access` takes the `calls` a task will make and works out what they lack, instead of scope names the agent had to guess; `wants` stays for what has no exact call yet. An entry that could cover no call is refused with the right form, and then nothing is opened.
