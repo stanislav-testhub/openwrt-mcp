@@ -233,7 +233,7 @@ func main() {
 				state = " [disabled]"
 			}
 			fmt.Printf("%s%s\n  tools:  %s\n  scopes: %s\n  rate:   %d/min\n  expires:%s\n",
-				p.Client, state, strings.Join(p.Tools, ", "), strings.Join(p.Scopes, " "), p.MaxPerMin, exp)
+				p.Client, state, strings.Join(p.Tools, ", "), grantLimits(p.Scopes, p.CallTexts), p.MaxPerMin, exp)
 			if hit := p.shellEquivalent(); len(hit) > 0 {
 				fmt.Printf("  shell-equivalent: %s (a root shell)\n", describeShellEquivalent(hit))
 			}
@@ -417,14 +417,28 @@ func auditCLI(configPath, tool, scope, summary string) {
 // deliberately not exposed as an MCP tool, so there is no tool for a policy to cover and
 // therefore no self-escalation path through the policy system itself.
 func appendPolicy(configPath, client, tools, scopes, duration string) error {
+	return appendPolicies(configPath, client, []presetPolicy{{tools: strings.Split(tools, ","), scopes: strings.Fields(scopes)}}, duration)
+}
+
+// appendPolicies writes one block per grant, all of them in one write: an answer to a card is
+// granted whole or not at all.
+func appendPolicies(configPath, client string, blocks []presetPolicy, duration string) error {
 	// Every value is written inside single quotes, so a quote or a newline in one would end the
 	// value and let the rest be read as more UCI -- corrupting the file that holds every grant.
 	// The client name must also be one the stdio bridge can actually present.
 	if !reClientName.MatchString(client) {
 		return fmt.Errorf("bad client name %q: use letters, digits, '.', '_' or '-' (max 64)", client)
 	}
-	if err := checkScopes(scopes); err != nil {
-		return err
+	for _, p := range blocks {
+		if err := checkScopes(strings.Join(p.scopes, " ")); err != nil {
+			return err
+		}
+		if _, _, err := parseCallLines(p.calls); err != nil {
+			return err
+		}
+		if strings.ContainsAny(strings.Join(p.calls, ""), "'\n\r\x00") {
+			return fmt.Errorf("bad call text: quotes and line breaks are not allowed")
+		}
 	}
 	var expires string
 	if duration != "never" {
@@ -435,20 +449,25 @@ func appendPolicy(configPath, client, tools, scopes, duration string) error {
 		expires = time.Now().Add(d).Format(time.RFC3339)
 	}
 	var b strings.Builder
-	b.WriteString("\nconfig policy\n")
-	fmt.Fprintf(&b, "\toption client\t'%s'\n", client)
-	for _, t := range strings.Split(tools, ",") {
-		if t = strings.TrimSpace(t); t != "" {
-			fmt.Fprintf(&b, "\tlist tools\t'%s'\n", t)
+	for _, p := range blocks {
+		b.WriteString("\nconfig policy\n")
+		fmt.Fprintf(&b, "\toption client\t'%s'\n", client)
+		for _, t := range p.tools {
+			if t = strings.TrimSpace(t); t != "" {
+				fmt.Fprintf(&b, "\tlist tools\t'%s'\n", t)
+			}
 		}
+		for _, sc := range p.scopes {
+			fmt.Fprintf(&b, "\tlist scopes\t'%s'\n", sc)
+		}
+		for _, c := range p.calls {
+			fmt.Fprintf(&b, "\tlist calls\t'%s'\n", c)
+		}
+		if expires != "" {
+			fmt.Fprintf(&b, "\toption expires\t'%s'\n", expires)
+		}
+		b.WriteString("\toption enabled\t'1'\n")
 	}
-	for _, sc := range strings.Fields(scopes) {
-		fmt.Fprintf(&b, "\tlist scopes\t'%s'\n", sc)
-	}
-	if expires != "" {
-		fmt.Fprintf(&b, "\toption expires\t'%s'\n", expires)
-	}
-	b.WriteString("\toption enabled\t'1'\n")
 
 	f, err := os.OpenFile(configPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -464,7 +483,7 @@ func appendPolicy(configPath, client, tools, scopes, duration string) error {
 // old block instead of piling up another one.
 func replaceExpired(configPath, client string, tools, scopes []string) int {
 	n, err := removeExpired(configPath, time.Now(), func(p *Policy) bool {
-		return p.Client == client && sameSet(p.Tools, tools) && sameSet(p.Scopes, scopes)
+		return p.Client == client && len(p.Calls) == 0 && sameSet(p.Tools, tools) && sameSet(p.Scopes, scopes)
 	})
 	must(err)
 	return n

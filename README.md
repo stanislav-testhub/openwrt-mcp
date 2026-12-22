@@ -132,7 +132,7 @@ are welcome.
 | `ubus_call` | `<object>.<method>` | Anything else on the bus. Replies over 8 KB have long arrays pruned. |
 | `exec` | `argv[0]` | One program, no shell. A grant for `sh`, `find`, `awk`, `env`, `ssh` and the like is a root shell: `allow` refuses it without `--shell-equivalent`. |
 | `mfa_unlock` | *(ungated)* | Opens the TOTP window for MFA-gated tools. |
-| `request_access` | *(ungated)* | Opens one request per entry at once, without waiting, so the operator answers them together. Grants nothing. |
+| `request_access` | *(ungated)* | Takes the calls a task will make and puts what they lack on one request, without waiting, so one answer covers the task. Refuses an entry that could cover no call. Grants nothing. |
 
 **Prompts.** Clients that show MCP prompts (as slash commands, usually) get eleven recipes:
 `router-health`, `who-is-online`, `secure-my-router`, `wifi-doctor`, `upgrade-plan`, `block-ads`, `multi-wan`,
@@ -278,25 +278,31 @@ listener, stdio socket), a pending `uci_apply` with its automatic-rollback deadl
 clients, the standing policies and the audit log. It is also where you answer an agent, so nobody has to
 open a shell to paste an `allow` line.
 
-![The MCP Server page in LuCI with four requests waiting: three from one assistant with Allow all, one for a root command with a warning](docs/img/luci-requests.png)
+![The MCP Server page in LuCI with one request for a whole task: the permissions, and the root commands written out with their own box](docs/img/luci-requests.png)
 
-*The page with four requests waiting, on an OpenWrt 25.12.6 virtual machine (the figures here are that machine's).*
+*One task, one request, on an OpenWrt virtual machine (the figures here are that machine's).*
 
 1. The agent calls a tool it has no grant for. The call is refused and a **request** is recorded: client,
    tool, the exact scope that failed and the redacted arguments, all derived by the daemon, with no text
-   from the agent.
+   from the agent. A client has one open request: whatever else it lacks joins it, and an agent that lists the calls
+   of a task first with `request_access` gets them on it all at once. **One task, one answer.**
 2. The request shows at the top of the MCP page and in a widget on *Status -> Overview*, which appears only
    while something is pending.
-3. **Allow** writes a grant, **Deny** refuses it. The default grant is the narrowest one (this tool on this
-   exact scope, 1 hour). A select widens it (the scope's family, every scope, the `@operator` preset) and
-   sets 15 minutes to 7 days. A request for a root-shell tool shows a warning and needs a second confirmation.
+3. **Allow** writes a grant, **Deny** refuses it. The grant is what the request lists, for 4 hours; a select sets
+   1, 4 or 8. A request for a single permission also offers wider ones (the scope's family, the `@operator` preset).
+   **Root commands** are written out in a block of their own and allowed only when its box is ticked; without the
+   tick the rest is granted and they are refused. Each is granted exactly as written: a grant for `rm /tmp/x`
+   does not run `rm /tmp/y`. If the list grows while you read it, the answer is refused and the card drawn again.
 4. With `option request_wait '300'` (seconds, 0 to 600, default 300; 0 refuses at once) the denied call is held and continues by
    itself when a grant covers it, so the agent does not retry. Without it, or when the wait runs out, the
    agent gets `POLICY_DENIED` with the request id, and a retry after approval works. The `allow` line is
    still printed, and the CLI releases a held call the same way the button does.
 
-Requests are deduplicated, capped (5 open per client, 50 in all) and expire after `request_ttl` (10 minutes
-by default). They live in RAM, so a reboot clears them. A LuCI user with only the read ACL sees requests
+`uci_confirm` and `uci_rollback` of the client's own change need no grant: your yes to the change is the yes to
+finishing it. (`approve_tools` and `mfa_tools` on them still hold.)
+
+Requests are capped (30 entries each, 50 requests in all) and expire `request_ttl` (1 hour by default) after the last
+entry was added. They live in RAM, so a reboot clears them. A LuCI user with only the read ACL sees requests
 but no buttons; writes need `luci-app-openwrt-mcp-write`.
 
 ![Status, Overview with the MCP Server block: requests waiting with Allow and Deny, and what is currently allowed](docs/img/luci-overview-widget.png)

@@ -17,6 +17,9 @@ Use the same ssh options as the user's MCP client entry (`openwrt-mcp connect` p
 - Arguments are one JSON object; leave them out for none. Quote the JSON for your local shell
   (single quotes in bash and zsh).
 - Output is text on stdout. A refusal or an error goes to stderr and the exit status is 1.
+- One task, one approval: before the first call that changes something, plan the task and pass every call it will make, undo
+  included, to request_access as {"calls": [{"tool": ..., "arguments": {...}}]}. A root command is approved with those
+  exact arguments, so list it as you will run it. Confirming or rolling back your own change needs no approval.
 - A refusal names the exact `openwrt-mcp allow ...` command. Show it to the user; do not look for another way in.
 - Start with `system_status`. Prefer the specific tools to `ubus_call` and `exec`.
 - Change configuration with `uci_apply`: run it with `dry_run` first, then for real. It arms an automatic

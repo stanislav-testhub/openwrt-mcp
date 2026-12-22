@@ -51,7 +51,8 @@ config server
 	# list chat_approve_client 'claude-code'
 
 # No policies by default: every gated tool is denied until you grant it.
-# ubus_list and mfa_unlock are the exceptions -- introspection and the second factor itself.
+# ubus_list and mfa_unlock are the exceptions -- introspection and the second factor itself -- and
+# uci_confirm and uci_rollback of the client's own change.
 #
 # Grant with a preset:
 #   openwrt-mcp allow claude-code @readonly 30d

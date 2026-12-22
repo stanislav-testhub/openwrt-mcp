@@ -65,6 +65,7 @@ type policyReport struct {
 	Client    string   `json:"client"`
 	Tools     []string `json:"tools"`
 	Scopes    []string `json:"scopes"`
+	Calls     []string `json:"calls,omitempty"` // the exact root calls it covers, instead of scopes
 	MaxPerMin int      `json:"max_per_min"`
 	Expires   string   `json:"expires,omitempty"`
 	Expired   bool     `json:"expired"`
@@ -103,13 +104,21 @@ func runStatus(configPath, statePath string, auditLines int, asJSON, all bool) e
 	return enc.Encode(rep)
 }
 
+// grantLimits is what a grant covers, for the text reports: its scopes, or the exact calls.
+func grantLimits(scopes, calls []string) string {
+	if len(calls) > 0 {
+		return "exactly: " + strings.Join(calls, "; ")
+	}
+	return strings.Join(scopes, " ")
+}
+
 // policyReports lists the grants in file order. perClient receives how many each client has.
 func policyReports(cfg *Config, now time.Time, perClient map[string]int) []policyReport {
 	var out []policyReport
 	for _, p := range cfg.Policies {
 		pr := policyReport{
 			Index:  perClient[p.Client],
-			Client: p.Client, Tools: p.Tools, Scopes: p.Scopes,
+			Client: p.Client, Tools: p.Tools, Scopes: p.Scopes, Calls: p.CallTexts,
 			MaxPerMin: p.MaxPerMin, Enabled: p.Enabled, ShellEquivalent: p.shellEquivalent(),
 			ApproveTools: p.ApproveTools, ApproveScopes: p.ApproveScopes,
 		}
@@ -299,7 +308,7 @@ func writeStatusText(w io.Writer, r statusReport, all bool) error {
 			}
 		}
 		fmt.Fprintf(w, "  %s: %s on %s, %d/min, expires %s\n",
-			p.Client, strings.Join(p.Tools, ","), strings.Join(p.Scopes, " "), p.MaxPerMin, exp)
+			p.Client, strings.Join(p.Tools, ","), grantLimits(p.Scopes, p.Calls), p.MaxPerMin, exp)
 		if len(p.ShellEquivalent) > 0 {
 			fmt.Fprintf(w, "    shell-equivalent: %s (a root shell)\n", describeShellEquivalent(p.ShellEquivalent))
 		}

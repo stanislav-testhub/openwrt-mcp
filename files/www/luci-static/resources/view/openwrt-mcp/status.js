@@ -34,7 +34,7 @@ var callStatus = rpc.declare({ object: 'openwrt-mcp', method: 'status', params: 
 var callTools = rpc.declare({ object: 'openwrt-mcp', method: 'tools', expect: { '': {} } });
 var callSettings = rpc.declare({ object: 'openwrt-mcp', method: 'settings', expect: { '': {} } });
 var callDecide = rpc.declare({ object: 'openwrt-mcp', method: 'decide',
-	params: [ 'id', 'decision', 'breadth', 'duration', 'confirm' ], expect: { '': {} } });
+	params: [ 'id', 'decision', 'breadth', 'duration', 'confirm', 'rev', 'skip_root' ], expect: { '': {} } });
 var callGrant = rpc.declare({ object: 'openwrt-mcp', method: 'grant',
 	params: [ 'client', 'tool', 'scope', 'duration', 'confirm', 'replace' ], expect: { '': {} } });
 var callGrantPreset = rpc.declare({ object: 'openwrt-mcp', method: 'grant_preset',
@@ -60,6 +60,9 @@ var AUDIT_LINES = 200;
 var ACTIVITY_PAGE = 25;
 var ONCE = '15m'; // the shortest grant a request card can write; there is no single-use grant
 
+// A request card: a task rarely fits an hour, and what it grants is exact.
+var CARD_DURATIONS = [ [ '1h', _('1 hour') ], [ '4h', _('4 hours') ], [ '8h', _('8 hours') ] ];
+var CARD_DEFAULT = '4h';
 var DURATIONS = [ [ '1h', _('1 hour') ], [ '8h', _('8 hours') ], [ '1d', _('1 day') ], [ 'never', _('until I remove it') ] ];
 var PERMIT_ALL_DURATIONS = [ [ '1h', _('1 hour') ], [ '4h', _('4 hours') ], [ '24h', _('24 hours') ] ];
 var DURATION_WORDS = { '15m': _('15 minutes'), '1h': _('1 hour'), '4h': _('4 hours'), '8h': _('8 hours'), '24h': _('24 hours'), '1d': _('1 day'), '7d': _('7 days'), 'never': _('until you remove it') };
@@ -100,6 +103,10 @@ var CSS = [
 	'.mcp-f-grow{flex:1 1 260px}',
 	'.mcp-f-grow input{flex:1;min-width:0}',
 	'.mcp-raw code{display:block}',
+	'.mcp-calls code{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}',
+	'.mcp-items{margin:8px 0;padding-left:20px}',
+	'.mcp-items li{color:inherit}',
+	'.mcp-items code{overflow-wrap:anywhere}',
 	'.mcp-what{display:flex;gap:8px 16px;align-items:center;justify-content:space-between;flex-wrap:wrap}',
 	'.mcp-dim{opacity:.8}',
 	'.mcp-pending{font-style:italic}',
@@ -246,11 +253,35 @@ function limitNodes(tool, scopes) {
 	return out.filter(Boolean);
 }
 
+// What a request for grants lists. The service sends the items; without them it is the one permission
+// the request itself names.
+function itemsOf(r) {
+	return r.items && r.items.length ? r.items : [ { tool: r.tool, scope: r.scope, args: r.args, root: isFullControl(r) } ];
+}
+
+// The sentence for a whole request: what it does when it is one thing, how many when it is a list.
+function requestSentence(r) {
+	var items = itemsOf(r);
+	return items.length === 1 ? requestAction(items[0]) : _('do %d things').format(items.length);
+}
+
 function isFullControl(r) {
 	return r.tool === 'exec' || (r.tool === 'ubus_call' && !readOnlyScope(r.scope));
 }
 
 // "turn off Wi-Fi radio 1", "change Wi-Fi settings": the sentence a request card is titled with.
+// The areas of a request's scopes, all of them: the sentence must not name the network and leave out
+// the firewall. Empty when one is in no known area, so the general wording is used.
+function areasOf(scope) {
+	var names = [];
+	String(scope || '*').split(' ').forEach(function(s) {
+		var a = s.split('.')[0];
+		if (names.indexOf(a) < 0)
+			names.push(a);
+	});
+	return names.every(function(a) { return AREAS[a]; }) ? names.map(function(a) { return AREAS[a]; }) : [];
+}
+
 function requestAction(r) {
 	var scope = r.scope || '*';
 	var radio = /^wireless\.radio(\d+)\.disabled$/.exec(scope);
@@ -260,11 +291,11 @@ function requestAction(r) {
 			return (set[1] === '1' ? _('turn off Wi-Fi radio %s') : _('turn on Wi-Fi radio %s')).format(radio[1]);
 		return _('turn Wi-Fi radio %s on or off').format(radio[1]);
 	}
-	var area = AREAS[scope.split('.')[0]];
+	var area = areasOf(scope).map(function(a) { return a.noun; }).join(_(' and the '));
 	if (r.tool === 'uci_apply' && area)
-		return _('change the %s').format(area.noun);
+		return _('change the %s').format(area);
 	if (r.tool === 'uci_get' && area)
-		return _('read the %s').format(area.noun);
+		return _('read the %s').format(area);
 	if (r.tool === 'sysupgrade' && scope === 'backup')
 		return _('make a backup of the router settings');
 	if (r.tool === 'sysupgrade' && bundleFor('sysupgrade', scope))
@@ -277,6 +308,9 @@ function requestWhy(r, abilityOf) {
 		return _('It runs with no limits.');
 	if (r.tool === 'ubus_call' && !readOnlyScope(r.scope))
 		return _('It can call any internal service of the router, with no limits.');
+	var areas = areasOf(r.scope);
+	if (r.tool === 'uci_apply' && areas.length > 1)
+		return areas.map(function(a) { return a.why; }).join(' ');
 	var b = bundleFor(r.tool, r.scope || '*');
 	if (b && (r.scope || '*') !== '*')
 		return b.why;
@@ -475,7 +509,7 @@ function openRequests(st) {
 }
 
 function policyKey(p) {
-	return [ p.tools.join(','), p.scopes.join(' '), p.expires || '' ].join('|');
+	return [ p.tools.join(','), (p.scopes || []).join(' '), (p.calls || []).join('\n'), p.expires || '' ].join('|');
 }
 
 // ---------------------------------------------------------------- the page
@@ -493,7 +527,7 @@ return view.extend({
 	},
 
 	render: function(data) {
-		var ui_ = { tab: savedTab() || 'overview', client: null, req: {}, bulk: {}, answered: [], adv: false, editing: null, choice: null, duration: '1h',
+		var ui_ = { tab: savedTab() || 'overview', client: null, req: {}, calls: {}, answered: [], adv: false, editing: null, choice: null, duration: '1h',
 			pa: { box: false, name: '', duration: '1h' }, filter: { client: '', kind: '', text: '' }, shown: ACTIVITY_PAGE,
 			raw: {}, sig: {}, draft: null, settingsDraft: null, settingsShape: '', channelBoxes: {}, anchor: null };
 		if (!data.tools) {
@@ -618,7 +652,12 @@ return view.extend({
 		}
 
 		function livePolicies(client) {
-			return clientPolicies(client).filter(function(p) { return p.enabled && !p.expired; });
+			return clientPolicies(client).filter(function(p) { return p.enabled && !p.expired && !(p.calls || []).length; });
+		}
+
+		// Grants of exact root commands: they switch no ability on, so they are listed on their own.
+		function callGrants(client) {
+			return clientPolicies(client).filter(function(p) { return p.enabled && !p.expired && (p.calls || []).length; });
 		}
 
 		function permitAllOf(client) {
@@ -659,10 +698,12 @@ return view.extend({
 
 		// ---- requests
 
-		function decide(r, decision, breadth, duration, confirm) {
+		// The answer names the list it is for (rev): if something was added meanwhile, the service refuses
+		// it and the card is drawn again.
+		function decide(r, decision, breadth, duration, confirm, skipRoot) {
 			var before = clientPolicies(r.client).map(policyKey);
-			return callDecide(r.id, decision, breadth, duration, confirm || false).then(check).then(function() {
-				var rec = { id: r.id, client: r.client, decision: decision, duration: duration, action: requestAction(r), added: [], at: Date.now(), once: r.kind === 'call' };
+			return callDecide(r.id, decision, breadth, duration, confirm || false, r.rev || 0, skipRoot || false).then(check).then(function() {
+				var rec = { id: r.id, client: r.client, decision: decision, duration: duration, action: requestSentence(r) + (skipRoot ? ' ' + _('(root commands refused)') : ''), added: [], at: Date.now(), once: r.kind === 'call' };
 				ui_.answered.push(rec);
 				return refresh().then(function() {
 					rec.added = clientPolicies(r.client).map(policyKey).filter(function(k) { return before.indexOf(k) < 0; });
@@ -671,53 +712,10 @@ return view.extend({
 			}).catch(function(e) {
 				if (e.code === 'needs_confirm')
 					return confirmShell(e.message, function() { decide(r, decision, breadth, duration, true); });
+				if (e.code === 'changed')
+					e = new Error(_('the list changed while you were reading it, so look at it again and then answer'));
 				fail(e);
 				return refresh();
-			});
-		}
-
-		// One answer for several waiting requests of one assistant: each gets the same narrow grant
-		// its own Allow for 15 minutes would write, one after another, and the page re-reads once.
-		// A request that needs full control never joins: it keeps its own card and confirmation.
-		function decideAll(list, decision, duration) {
-			var client = list[0].client, before = clientPolicies(client).map(policyKey);
-			var done = [], stop = null;
-			return list.reduce(function(p, r) {
-				return p.then(function() {
-					return callDecide(r.id, decision, decision === 'allow' ? 'exact' : undefined, decision === 'allow' ? duration : undefined, false)
-						.then(check).then(function() { done.push(r); });
-				});
-			}, Promise.resolve()).catch(function(e) { stop = e; }).then(function() {
-				if (stop)
-					fail(stop);
-				return refresh();
-			}).then(function() {
-				if (!done.length)
-					return;
-				var actions = done.map(requestAction).filter(function(a, i, all) { return all.indexOf(a) === i; });
-				ui_.answered.push({ id: 'all-' + done[0].id, client: client, decision: decision, duration: duration, at: Date.now(),
-					action: actions.length === 1 ? _('%s (%d requests)').format(actions[0], done.length) : _('do %d things').format(done.length),
-					added: clientPolicies(client).map(policyKey).filter(function(k) { return before.indexOf(k) < 0; }) });
-				drawOverview(true);
-			});
-		}
-
-		function bulkRows(open) {
-			var by = {};
-			if (!data.writable)
-				return [];
-			open.forEach(function(r) { if (!isFullControl(r) && r.kind !== 'call') (by[r.client] = by[r.client] || []).push(r); });
-			return Object.keys(by).filter(function(c) { return by[c].length > 1; }).map(function(c) {
-				var list = by[c], n = list.length, dur = ui_.bulk[c] || ONCE;
-				return E('div', { 'class': 'cbi-section-node mcp-card mcp-bulk', 'data-bulk': c }, [
-					E('div', { 'class': 'mcp-line' }, _('%s has %d requests waiting.').format(displayName(c), n)),
-					E('div', { 'class': 'mcp-row mcp-actions' }, [
-						btn('action', 'allow-all', _('Allow all %d for %s').format(n, DURATION_WORDS[dur] || dur), function() { decideAll(list, 'allow', dur); }),
-						selectOf([ [ ONCE, _('15 minutes') ], [ '1h', _('1 hour') ], [ '8h', _('8 hours') ] ], dur,
-							function(v) { ui_.bulk[c] = v; drawOverview(true); }, { 'id': 'mcp-bulk-dur-' + c }),
-						btn('negative', 'deny-all', _('Deny all %d').format(n), function() { decideAll(list, 'deny'); }, { 'class': 'cbi-button cbi-button-negative mcp-sep' })
-					])
-				]);
 			});
 		}
 
@@ -731,7 +729,12 @@ return view.extend({
 		}
 
 		function reqState(r) {
-			return ui_.req[r.id] = ui_.req[r.id] || { breadth: 'exact', duration: '1h', menu: false, details: false, confirm: false, ack: false };
+			var st = ui_.req[r.id] = ui_.req[r.id] || { breadth: 'exact', duration: CARD_DEFAULT, menu: false, details: false, ack: false, rev: r.rev || 0 };
+			if (st.rev !== (r.rev || 0)) { // a tick was for the list as it was
+				st.rev = r.rev || 0;
+				st.ack = false;
+			}
+			return st;
 		}
 
 		function redrawRequests() {
@@ -739,7 +742,7 @@ return view.extend({
 		}
 
 		function breadthChoices(r) {
-			var area = AREAS[(r.scope || '').split('.')[0]];
+			var areas = areasOf(r.scope), area = areas.length === 1 ? areas[0] : null;
 			var out = [ [ 'exact', _('Only this change'), _('“%s” won’t ask again.').format(requestAction(r)) ] ];
 			if (r.family && r.family !== r.scope)
 				out.push([ 'family', area ? _('This and similar %s changes').format(area.short) : _('This and similar changes'),
@@ -778,13 +781,75 @@ return view.extend({
 				'data-request': r.id, 'data-kind': 'call' }, kids);
 		}
 
+		// Everything one task needs, or any root command: one card, one answer. The root commands are written
+		// out, because each is allowed exactly as it stands, and stay out unless their box is ticked.
+		function taskCard(r) {
+			var items = itemsOf(r), name = displayName(r.client), st = reqState(r);
+			var root = items.filter(function(i) { return i.root; }), rest = items.filter(function(i) { return !i.root; });
+			var kids = [
+				E('div', { 'class': 'mcp-head' }, [
+					E('h4', {}, items.length === 1 ? _('%s wants to %s').format(name, requestAction(items[0])) :
+						_('%s asks for %d permissions').format(name, items.length)),
+					E('span', { 'class': 'mcp-dim' }, [ clock('waiting', r.created), ' · ', clock('closes', r.expires) ])
+				])
+			];
+			if (rest.length)
+				kids.push(E('ul', { 'class': 'mcp-items' }, rest.map(function(i) {
+					var tool = byName[i.tool] || {}, scopes = String(i.scope || '*').split(' ');
+					return E('li', {}, [
+						requestAction(i), ' ', badge(RISK_OF_BADGE[tool.badge] || (abilityOf[i.tool] || {}).risk || 'change'), ' ',
+						E('code', {}, scopes.slice(0, 4).join(' ') + (scopes.length > 4 && !st.details ? ' ' + _('and %d more').format(scopes.length - 4) :
+							' ' + scopes.slice(4).join(' ')))
+					].concat(st.details && i.args ? [ E('div', { 'class': 'mcp-raw' }, E('code', {}, i.args)) ] : []));
+				})));
+			if (root.length) {
+				kids.push(E('div', { 'class': 'mcp-line' }, [ badge('full'), ' ', E('strong', {}, root.length === 1 ?
+					_('This root command, exactly as written and nothing else:') : _('These %d root commands, exactly as written and nothing else:').format(root.length)) ]));
+				kids.push(E('div', { 'class': 'mcp-raw mcp-calls' }, root.map(function(i) {
+					return E('code', { 'data-root-call': '' }, i.tool === 'exec' ? i.args || i.scope : [ i.tool, i.args || i.scope ].join(' '));
+				})));
+			}
+			var label = function() {
+				var n = st.ack ? items.length : rest.length, dur = DURATION_WORDS[st.duration];
+				if (root.length && rest.length && !st.ack)
+					return _('Allow only the %d without root for %s').format(n, dur);
+				return n > 1 ? _('Allow all %d for %s').format(n, dur) : _('Allow for %s').format(dur);
+			};
+			if (data.writable) {
+				var go = btn(root.length ? '' : 'action', 'allow-list', '', function() {
+					decide(r, 'allow', 'exact', st.duration, st.ack, root.length > 0 && !st.ack);
+				});
+				var redo = function() { go.replaceChildren(label()); go.disabled = !rest.length && !st.ack; };
+				redo();
+				if (root.length) {
+					var ack = E('input', { 'type': 'checkbox', 'id': 'mcp-ack-' + r.id });
+					ack.checked = st.ack;
+					ack.addEventListener('change', function() { st.ack = ack.checked; redo(); });
+					kids.push(E('div', { 'class': 'mcp-line' }, E('label', {}, [ ack, ' ', root.length === 1 ?
+						_('I have read the root command and allow it. It is not undone automatically.') :
+						_('I have read the %d root commands and allow them. They are not undone automatically.').format(root.length) ])));
+				}
+				kids.push(E('div', { 'class': 'mcp-row mcp-actions' }, [
+					go,
+					selectOf(CARD_DURATIONS, st.duration, function(v) { st.duration = v; redo(); }, { 'id': 'mcp-dur-' + r.id, 'aria-label': _('For') }),
+					btn('', 'details', st.details ? _('Hide details') : _('Show details'), function() { st.details = !st.details; redrawRequests(); }),
+					btn('negative', 'deny', items.length > 1 ? _('Deny all') : _('Deny'), function() { decide(r, 'deny'); }, { 'class': 'cbi-button cbi-button-negative mcp-sep' })
+				]));
+			}
+			if (st.details)
+				kids.push(E('div', { 'class': 'mcp-line mcp-raw' }, E('code', {}, [ _('Request'), ' ', r.id ].join(' '))));
+			return E('div', { 'class': 'cbi-section-node mcp-card mcp-req ' + (root.length ? 'mcp-req-full' : 'mcp-req-change'), 'data-request': r.id }, kids);
+		}
+
 		function requestCard(r) {
 			if (r.kind === 'call')
 				return callCard(r);
-			var full = isFullControl(r), name = displayName(r.client);
+			if (itemsOf(r).length > 1 || itemsOf(r)[0].root)
+				return taskCard(r);
+			var name = displayName(r.client);
 			var tool = byName[r.tool] || {};
 			var st = reqState(r);
-			var risk = full ? 'full' : (RISK_OF_BADGE[tool.badge] || (abilityOf[r.tool] || {}).risk || 'change');
+			var risk = RISK_OF_BADGE[tool.badge] || (abilityOf[r.tool] || {}).risk || 'change';
 			var why = [ _('Why it matters: %s').format(requestWhy(r, abilityOf)), ' ', badge(risk) ];
 			if ((tool.notes || []).indexOf('rollback') >= 0)
 				why.push(' ', E('em', {}, _('Undoes itself after 60 s unless confirmed.')));
@@ -795,29 +860,18 @@ return view.extend({
 				]),
 				E('div', { 'class': 'mcp-line' }, why)
 			];
-			if (full)
-				kids.push(E('p', {}, E('strong', {}, _('A root command has no limits. It can change or break anything on the router, read every password and key, and is not undone automatically. Only allow it if you know what it does.'))));
-
 			var actions = E('div', { 'class': 'mcp-row mcp-actions' });
 			if (data.writable) {
 				var deny = btn('negative', 'deny', _('Deny'), function() { decide(r, 'deny'); }, { 'class': 'cbi-button cbi-button-negative mcp-sep' });
-				if (full) {
-					actions.appendChild(btn('negative', 'deny', _('Deny'), function() { decide(r, 'deny'); }));
-					actions.appendChild(btn('', 'allow-full', _('Allow for 15 minutes…'), function() {
-						st.confirm = true;
-						redrawRequests();
-					}, { 'class': 'cbi-button mcp-sep' }));
-				} else {
-					actions.appendChild(btn('action', 'allow-once', _('Allow for 15 minutes'), function() { decide(r, 'allow', 'exact', ONCE); }));
-					actions.appendChild(btn('', 'allow', _('Allow for %s').format(DURATION_WORDS[st.duration]), function() {
-						decide(r, 'allow', st.breadth, st.duration);
-					}));
-					actions.appendChild(btn('', 'menu', '▾', function() {
-						st.menu = !st.menu;
-						redrawRequests();
-					}, { 'aria-expanded': st.menu ? 'true' : 'false', 'aria-label': _('More ways to allow') }));
-					actions.appendChild(deny);
-				}
+				actions.appendChild(btn('action', 'allow', _('Allow for %s').format(DURATION_WORDS[st.duration]), function() {
+					decide(r, 'allow', st.breadth, st.duration);
+				}));
+				actions.appendChild(btn('', 'allow-once', _('Allow for 15 minutes'), function() { decide(r, 'allow', 'exact', ONCE); }));
+				actions.appendChild(btn('', 'menu', '▾', function() {
+					st.menu = !st.menu;
+					redrawRequests();
+				}, { 'aria-expanded': st.menu ? 'true' : 'false', 'aria-label': _('More ways to allow') }));
+				actions.appendChild(deny);
 			}
 			actions.appendChild(btn('', 'details', st.details ? _('Hide details') : _('Show details'), function() {
 				st.details = !st.details;
@@ -825,7 +879,7 @@ return view.extend({
 			}));
 			kids.push(actions);
 
-			if (data.writable && !full && st.menu) {
+			if (data.writable && st.menu) {
 				var name_ = 'mcp-breadth-' + r.id;
 				kids.push(E('div', { 'class': 'mcp-menu', 'role': 'group', 'aria-label': _('How wide the permission is') }, breadthChoices(r).map(function(c) {
 					var radio = E('input', { 'type': 'radio', 'name': name_, 'value': c[0], 'data-breadth': c[0],
@@ -836,25 +890,9 @@ return view.extend({
 				}).concat([
 					E('div', { 'class': 'mcp-row' }, [
 						E('label', { 'for': 'mcp-dur-' + r.id }, _('For')),
-						selectOf(DURATIONS.slice(0, 3), st.duration, function(v) { st.duration = v; redrawRequests(); }, { 'id': 'mcp-dur-' + r.id })
+						selectOf(CARD_DURATIONS, st.duration, function(v) { st.duration = v; redrawRequests(); }, { 'id': 'mcp-dur-' + r.id })
 					])
 				])));
-			}
-			if (data.writable && full && st.confirm) {
-				var ack = E('input', { 'type': 'checkbox', 'id': 'mcp-ack-' + r.id });
-				ack.checked = st.ack;
-				var go = btn('negative important', 'confirm-full', _('Allow for 15 minutes'), function() {
-					decide(r, 'allow', 'exact', ONCE, true);
-				});
-				go.disabled = !st.ack;
-				ack.addEventListener('change', function() { st.ack = ack.checked; go.disabled = !ack.checked; });
-				kids.push(E('div', { 'class': 'mcp-menu' }, [
-					E('label', {}, [ ack, ' ', _('I understand this gives %s a root shell for 15 minutes and can’t be undone automatically.').format(name) ]),
-					E('div', { 'class': 'mcp-row' }, [ go, btn('', 'cancel-full', _('Cancel'), function() {
-						st.confirm = false; st.ack = false;
-						redrawRequests();
-					}) ])
-				]));
 			}
 			if (st.details)
 				kids.push(E('div', { 'class': 'mcp-line mcp-raw' }, [
@@ -863,7 +901,7 @@ return view.extend({
 					r.args ? E('code', {}, [ _('Arguments'), ' ', r.args ].join(' ')) : '',
 					E('code', {}, [ _('Request'), ' ', r.id ].join(' '))
 				]));
-			return E('div', { 'class': 'cbi-section-node mcp-card mcp-req ' + (full ? 'mcp-req-full' : 'mcp-req-change'), 'data-request': r.id }, kids);
+			return E('div', { 'class': 'cbi-section-node mcp-card mcp-req mcp-req-change', 'data-request': r.id }, kids);
 		}
 
 		function answeredLine(rec) {
@@ -879,7 +917,7 @@ return view.extend({
 
 		function expiredLine(r) {
 			return E('div', { 'class': 'alert-message notice mcp-card', 'role': 'status', 'data-expired': r.id },
-				_('%s asked to %s. Nobody answered in time, so it was refused.').format(displayName(r.client), requestAction(r)));
+				_('%s asked to %s. Nobody answered in time, so it was refused.').format(displayName(r.client), requestSentence(r)));
 		}
 
 		function permitAllBanner(a) {
@@ -1019,6 +1057,17 @@ return view.extend({
 			if (!paused)
 				kids.push(riskLine('look', sum.on.look, sum.times.look), riskLine('change', sum.on.change, sum.times.change),
 					riskLine('full', sum.on.full, sum.times.full));
+			callGrants(c).forEach(function(p) {
+				var key = policyKey(p), open = ui_.calls[key];
+				var box = E('details', { 'class': 'mcp-line', 'data-call-grant': p.index, 'open': open ? '' : null,
+					'toggle': function() { ui_.calls[key] = box.open; } }, [
+					E('summary', {}, [ badge('full'), ' ', _('%d exact root command(s)').format(p.calls.length), ' · ',
+						p.expires ? clock('left', p.expires) : _('until you remove it') ]),
+					E('div', { 'class': 'mcp-raw' }, p.calls.map(function(x) { return E('code', {}, x); })),
+					data.writable ? btn('negative', 'remove-calls', _('Remove'), function() { run(callRevoke(c, p.index, false)); }) : ''
+				]);
+				kids.push(box);
+			});
 			var acts = E('div', { 'class': 'mcp-row mcp-actions' });
 			if (data.writable)
 				acts.appendChild(btn('action', 'change-permissions', _('Change permissions'), function() { ui_.client = c; goTab('permissions'); drawPermissions(); }));
@@ -1066,7 +1115,7 @@ return view.extend({
 			(st.clients || []).forEach(function(c) { tokens[c.name] = true; });
 			var nodes = [];
 			if (open.length || ui_.answered.length || recent.length || pend.length) {
-				var waitKids = bulkRows(open).concat(open.map(requestCard), ui_.answered.map(answeredLine), recent.map(expiredLine));
+				var waitKids = open.map(requestCard).concat(ui_.answered.map(answeredLine), recent.map(expiredLine));
 				pend.forEach(function(p) {
 					waitKids.push(E('div', { 'class': 'alert-message warning mcp-card' }, [
 						E('span', {}, _('A change to %s by %s is waiting for confirmation. It undoes itself in ').format(p.configs.join(', '), displayName(p.client))),
@@ -1503,8 +1552,8 @@ return view.extend({
 		function serviceSentence(a) {
 			var who = displayName(a.client), s = a.summary || '';
 			if (a.tool === 'request') {
-				var m = /^open \S+: (\S+) on (.*)$/.exec(s);
-				return m ? _('%s asked to %s · held for your answer').format(who, requestAction({ tool: m[1], scope: m[2] })) :
+				var m = /^(?:open|added to) \S+: (\S+) on (.*)$/.exec(s);
+				return m && m[1].indexOf(',') < 0 ? _('%s asked to %s · held for your answer').format(who, requestAction({ tool: m[1], scope: m[2] })) :
 					_('%s asked for something it isn’t allowed to do yet').format(who);
 			}
 			if (a.tool === 'decide')

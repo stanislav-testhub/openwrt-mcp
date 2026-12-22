@@ -300,6 +300,24 @@ func runTool[In any](ctx context.Context, name string, fn func(context.Context, 
 	return fn(ctx, in)
 }
 
+// neverAllowed is every refusal no grant lifts: the session's profile, the deny floor, the shell gate
+// and the argument rules. Such a call opens no approval request.
+func (s *Server) neverAllowed(ctx context.Context, client, tool string, scopes []string, in any) string {
+	if reason := profileFrom(ctx).refusal(tool, scopes); reason != "" {
+		return reason
+	}
+	if reason := floorRefusal(in); reason != "" {
+		return reason
+	}
+	cfg := s.cfg()
+	if cfg.DenyShellExec {
+		if reason := shellGateRefusal(in); reason != "" {
+			return reason
+		}
+	}
+	return ruleRefusal(ctx, cfg.Rules, client, in)
+}
+
 func addTool[In any](s *Server, srv *mcp.Server, client, name, desc string, ann *mcp.ToolAnnotations,
 	scopeOf func(In) []string,
 	fn func(context.Context, In) (string, string, error),
@@ -309,6 +327,18 @@ func addTool[In any](s *Server, srv *mcp.Server, client, name, desc string, ann 
 	a.OpenWorldHint = ptr(openWorldTools[name])
 	schema := inputSchema[In]()
 	srv.AddReceivingMiddleware(omitNulls(name, schema))
+	s.parsers.Store(name, callParser(func(raw json.RawMessage) (any, []string, error) {
+		var in In
+		if err := decodeCall(raw, schema, &in); err != nil {
+			return nil, nil, err
+		}
+		if v, ok := any(in).(interface{ validate() error }); ok {
+			if err := v.validate(); err != nil {
+				return nil, nil, err
+			}
+		}
+		return in, scopeOf(in), nil
+	}))
 	mcp.AddTool(srv, &mcp.Tool{Name: name, Title: a.Title, Description: desc, Annotations: &a, InputSchema: schema, OutputSchema: outputSchemas[name]},
 		func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 			started := time.Now()
@@ -336,18 +366,7 @@ func addTool[In any](s *Server, srv *mcp.Server, client, name, desc string, ann 
 				}
 			}
 
-			if reason := profileFrom(ctx).refusal(name, scopes); reason != "" {
-				return finish(errResultCoded(reason, codeLine(codePolicyDenied)), OutcomeDenied, "", reason)
-			}
-			if reason := floorRefusal(in); reason != "" {
-				return finish(errResultCoded(reason, codeLine(codePolicyDenied)), OutcomeDenied, "", reason)
-			}
-			if s.cfg().DenyShellExec {
-				if reason := shellGateRefusal(in); reason != "" {
-					return finish(errResultCoded(reason, codeLine(codePolicyDenied)), OutcomeDenied, "", reason)
-				}
-			}
-			if reason := ruleRefusal(ctx, s.cfg().Rules, client, in); reason != "" {
+			if reason := s.neverAllowed(ctx, client, name, scopes, in); reason != "" {
 				return finish(errResultCoded(reason, codeLine(codePolicyDenied)), OutcomeDenied, "", reason)
 			}
 			var heldSlot func()

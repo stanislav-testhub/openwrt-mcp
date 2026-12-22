@@ -447,7 +447,7 @@ func TestOperatorBreadthGrantsThePresetAndOnlyForToolsItHolds(t *testing.T) {
 func TestARootCodeScopeOfAnotherToolNeedsAnExplicitConfirmation(t *testing.T) {
 	r := newRig(t)
 	for _, c := range [][2]string{{"managed_file", "crontab.write"}, {"ubus_call", "service.set"}, {"ubus_call", "luci.setPassword"}} {
-		q := r.open("claude", c[0], c[1])
+		q := r.open("claude-"+strings.ReplaceAll(c[1], ".", "-"), c[0], c[1])
 		r.fails("decide", map[string]any{"id": q.ID, "decision": "allow"}, "root shell")
 		if len(r.config().Policies) != 0 {
 			t.Fatalf("%s on %s was granted without confirmation", c[0], c[1])
@@ -565,8 +565,8 @@ func TestSettingsRoundTripAndKeepTheRestOfTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := r.ok("settings", nil)
-	if m["request_wait"] != float64(30) || m["request_ttl"] != float64(600) {
-		t.Errorf("settings %v, want wait 30 and the default ttl 600", m)
+	if m["request_wait"] != float64(30) || m["request_ttl"] != float64(3600) {
+		t.Errorf("settings %v, want wait 30 and the default ttl 3600", m)
 	}
 	r.ok("set_settings", map[string]any{"request_wait": 90, "request_ttl": 1800})
 	m = r.ok("settings", nil)

@@ -33,6 +33,26 @@ type pushPayload struct {
 	Args    string    `json:"args"`
 	Created time.Time `json:"created"`
 	Expires time.Time `json:"expires"`
+	Count   int       `json:"count,omitempty"`      // how many permissions the request lists, when more than one
+	Root    int       `json:"root_count,omitempty"` // how many of them are root calls
+}
+
+// newPushPayload is one message for the whole request. It is cut to what a hook reads (8 KB); the
+// page shows everything.
+func newPushPayload(r Request) pushPayload {
+	p := pushPayload{Event: "request", Kind: r.Kind, ID: r.ID, Client: r.Client, Tool: r.Tool, Scope: r.Scope,
+		Args: truncate(r.Args, requestArgsMax), Created: r.Created, Expires: r.Expires, Root: r.rootItems()}
+	switch n := len(r.Items); {
+	case n > 1:
+		p.Count = n
+		p.Scope = fmt.Sprintf("%d permissions: %s", n, r.Scope)
+		if p.Root > 0 {
+			p.Scope = fmt.Sprintf("%d permissions (%d root): %s", n, p.Root, r.Scope)
+		}
+	case n == 1:
+		p.Scope = truncate(r.Items[0].label(), summaryMax)
+	}
+	return p
 }
 
 // hookModeOK: a hook runs as root, so it must be executable and not writable by group or others.
@@ -73,8 +93,7 @@ func (s *Server) pushRequest(r Request) {
 	}
 	s.pushMu.Lock() // one batch at a time: a burst of requests must not become a burst of processes
 	defer s.pushMu.Unlock()
-	body, _ := json.Marshal(pushPayload{Event: "request", Kind: r.Kind, ID: r.ID, Client: r.Client, Tool: r.Tool,
-		Scope: r.Scope, Args: r.Args, Created: r.Created, Expires: r.Expires})
+	body, _ := json.Marshal(newPushPayload(r))
 	scripts, skipped := hookScripts(sysPath(hooksDir))
 
 	exec := func(stdin *string, argv ...string) error {

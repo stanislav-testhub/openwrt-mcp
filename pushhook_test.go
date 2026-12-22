@@ -145,8 +145,14 @@ func TestPushHookFiresOncePerRequestNotPerRepeatedCall(t *testing.T) {
 		s.requests.Open(time.Now(), time.Minute, "claude-code", "uci_apply", "wireless.*", nil)
 	}
 	s.requests.Open(time.Now(), time.Minute, "claude-code", "uci_apply", "dhcp.*", nil)
+	if n != 1 {
+		t.Errorf("onNew fired %d times for one card that grew at once, want 1", n)
+	}
+	// The owner was told long ago and has not answered: something new is worth a message.
+	s.requests.Open(time.Now(), time.Hour, "claude-code", "uci_apply", "network.*", nil)
+	s.requests.Open(time.Now().Add(11*time.Minute), time.Hour, "claude-code", "uci_apply", "firewall.*", nil)
 	if n != 2 {
-		t.Errorf("onNew fired %d times for 2 distinct requests", n)
+		t.Errorf("onNew fired %d times, want a second message for an addition 11 min later", n)
 	}
 }
 

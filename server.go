@@ -28,6 +28,7 @@ type Server struct {
 	mfa        *MFAStore
 	tokens     *TokenStore
 	requests   *RequestStore
+	parsers    sync.Map // tool name -> callParser, filled by addTool, read by request_access
 	idle       idleState
 
 	applyMu sync.Mutex // serialises uci staging: /tmp/.uci is shared by every uci user

@@ -264,7 +264,7 @@ func TestChatRefusesADurationItDoesNotOffer(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, d := range []string{"7d", "never", "9999h", "1h; rm"} {
-		s.applyChatAnswer(r, blocks, &mcp.ElicitResult{Action: "accept", Content: map[string]any{"duration": d}})
+		s.applyChatAnswer(r, r.Items[0], blocks, &mcp.ElicitResult{Action: "accept", Content: map[string]any{"duration": d}})
 		if g := timedGrants(s); len(g) != 0 || len(s.openRequests(t)) != 1 {
 			t.Fatalf("duration %q wrote %+v, open %d", d, g, len(s.openRequests(t)))
 		}
@@ -292,7 +292,7 @@ func TestChatAnswerAfterTheRequestWasSettledGrantsNothing(t *testing.T) {
 	if _, err := s.requests.Decide(r.ID, false, "luci", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	s.applyChatAnswer(r, blocks, accept1h)
+	s.applyChatAnswer(r, r.Items[0], blocks, accept1h)
 	if g := timedGrants(s); len(g) != 0 {
 		t.Errorf("a late answer wrote %+v", g)
 	}
@@ -307,7 +307,7 @@ func TestChatAnswerWithoutADurationGrantsAnHour(t *testing.T) {
 	s := chatServer(t, chatOn)
 	r, _ := s.requests.Open(time.Now(), ttl10, "c", "uci_get", "wireless", nil)
 	blocks, _ := planGrant(r, "exact")
-	s.applyChatAnswer(r, blocks, &mcp.ElicitResult{Action: "accept"})
+	s.applyChatAnswer(r, r.Items[0], blocks, &mcp.ElicitResult{Action: "accept"})
 	g := timedGrants(s)
 	if len(g) != 1 {
 		t.Fatalf("want one grant, got %+v", g)

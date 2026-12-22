@@ -74,8 +74,22 @@ client that already holds one (`exec` on `sh`, or *Permit all*): that client can
 The LuCI page itself is not on the floor yet, so the same caveat covers rewriting what the owner clicks.
 
 **Requests and the approver.** A request carries only what the daemon derived (tool, exact scope, redacted
-arguments), never agent text, so the agent cannot word what the owner reads. Requests are deduplicated, capped
-(5 open per client, 50 in all) and expire, which limits prompt fatigue. A decision is claimed once under a lock.
+arguments), never agent text, so the agent cannot word what the owner reads. A client has one open request, which
+lists everything it lacks (at most 30 entries; 50 requests in all) and expires: one answer for a task, instead of a
+row of prompts nobody reads. A decision is claimed once under a lock, and names the version of the list the owner
+saw: if an entry was added since, it is refused, so nothing is approved unseen.
+
+A root call on a request (`exec`, `ubus_call` outside the read list, the other routes to root code) is granted as that
+exact call. The policy block holds `list calls` with a SHA-256 over the tool and all its arguments (only how it runs, such
+as the timeout or `dry_run`, is left out), and grants nothing by scope. The text beside the hash is for people and is not
+checked. The page shows the whole call, with quotes, backslashes and invisible characters escaped so that two different
+commands never look the same; one over 4096 bytes is refused, not cut. A value the redaction rules hide shows as
+`<redacted>`, and the hash covers the real one. The exact command does not pin what it runs: a script the client may
+edit is as good as a shell. A binary older than 2.0 does not know `calls` and grants such a block nothing.
+
+`uci_confirm` and `uci_rollback` need no grant, because the tool accepts only the token of the client's own change.
+They keep or undo what the owner already allowed. `approve_tools` and `mfa_tools` on them still hold.
+
 Grants from the page are narrow and time-limited by default, go through the same code as the CLI, and a
 root-shell grant needs a second confirmation. *Permit all* is capped at 24 hours, refused for a client with a
 second factor, shown as a banner while active and marked `"via":"permit-all"` in the audit log. The audit log

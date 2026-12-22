@@ -52,14 +52,13 @@ func supportsElicitation(sess *mcp.ServerSession) bool {
 // about in chat: the channel is off for this client, the client cannot be asked, the scope cannot
 // be named exactly, the tool is a root shell, or the owner put the tool behind a second factor for
 // this client (a chat grant carries no mfa_tools, so it would run the tool without a code).
-func chatBlocks(cfg *Config, sess *mcp.ServerSession, r Request) []presetPolicy {
-	if !chatClientOn(cfg, r.Client) || !supportsElicitation(sess) || cfg.mfaForTool(r.Client, r.Tool, time.Now()) {
+//
+// It answers for the one refused call, not for the rest of the client's card.
+func chatBlocks(cfg *Config, sess *mcp.ServerSession, client string, it RequestItem) []presetPolicy {
+	if it.Root || !chatClientOn(cfg, client) || !supportsElicitation(sess) || cfg.mfaForTool(client, it.Tool, time.Now()) {
 		return nil
 	}
-	blocks, err := planGrant(r, "exact")
-	if err != nil {
-		return nil
-	}
+	blocks := []presetPolicy{{tools: []string{it.Tool}, scopes: it.scopes()}}
 	for _, b := range blocks {
 		if len(shellEquivalentNames(b.tools, b.scopes)) > 0 {
 			return nil
@@ -70,9 +69,9 @@ func chatBlocks(cfg *Config, sess *mcp.ServerSession, r Request) []presetPolicy 
 
 // chatPrompt is the input-required result that asks the client. It names the request and the
 // redacted arguments the audit log holds, never the raw ones.
-func chatPrompt(r Request) *mcp.CallToolResult {
+func chatPrompt(r Request, it RequestItem) *mcp.CallToolResult {
 	msg := fmt.Sprintf("Allow %s to call %s on %s? Request %s on the router. Arguments: %s",
-		r.Client, r.Tool, r.Scope, r.ID, r.Args)
+		r.Client, it.Tool, it.Scope, r.ID, it.Args)
 	return &mcp.CallToolResult{InputRequests: mcp.InputRequestMap{chatInputKey: &mcp.ElicitParams{
 		Message: truncate(sanitizeText(msg), 600),
 		RequestedSchema: map[string]any{
@@ -88,7 +87,7 @@ func chatPrompt(r Request) *mcp.CallToolResult {
 // not offer, a request already settled in LuCI, and a decline. A decline cannot be told from a
 // client that auto-declines or cannot show the prompt (the Claude desktop app answers without
 // displaying it), so it refuses the call (chatDeclined) but never denies the request for good.
-func (s *Server) applyChatAnswer(r Request, blocks []presetPolicy, ans *mcp.ElicitResult) {
+func (s *Server) applyChatAnswer(r Request, it RequestItem, blocks []presetPolicy, ans *mcp.ElicitResult) {
 	now := time.Now()
 	switch ans.Action {
 	case "accept":
@@ -106,9 +105,9 @@ func (s *Server) applyChatAnswer(r Request, blocks []presetPolicy, ans *mcp.Elic
 			s.chatAudit(r, fmt.Sprintf("%s: the grant could not be written: %v", r.ID, err))
 			return
 		}
-		if _, err := s.requests.Decide(r.ID, true, chatActor, now); err == nil {
-			s.chatAudit(r, fmt.Sprintf("%s: %s on %s for %s (exact)", r.ID, r.Tool, r.Scope, dur))
-		}
+		cfg := s.cfg()
+		s.requests.Resolve(r.ID, chatActor, now, func(x RequestItem) bool { return cfg.coversItem(r.Client, x, now) })
+		s.chatAudit(r, fmt.Sprintf("%s: %s on %s for %s (exact)", r.ID, it.Tool, it.Scope, dur))
 	}
 }
 

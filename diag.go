@@ -233,8 +233,12 @@ func runDiag(w io.Writer, configPath string, nAudit int, detail bool) error {
 				exp += " (expired)"
 			}
 		}
+		limits := strings.Join(pol.Scopes, " ")
+		if n := len(pol.Calls); n > 0 {
+			limits = fmt.Sprintf("%d exact call(s)", n) // arguments are never printed here
+		}
 		line := fmt.Sprintf("  %s: %s on %s, %d/min, expires %s", m.Client(pol.Client),
-			strings.Join(pol.Tools, ","), strings.Join(pol.Scopes, " "), pol.MaxPerMin, exp)
+			strings.Join(pol.Tools, ","), limits, pol.MaxPerMin, exp)
 		if len(pol.ShellEquivalent) > 0 {
 			line += "; shell-equivalent: " + describeShellEquivalent(pol.ShellEquivalent)
 		}

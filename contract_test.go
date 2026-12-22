@@ -219,11 +219,12 @@ func TestToolSchemasArePortable(t *testing.T) {
 // .pre-apk-new / .pre-opkg-new) and say what an opkg router cannot answer (23,606 and 12,595 measured).
 // 1.5 (5.10): +250 and +250 for uci_get's `refs` mode, a search across configs that the cross-config
 // 1.8 (9.1, L3): +106 and +67 for service_control's `arg` and the verb wording (24,166 and 12,942 measured).
+// 2.0: +240 and +80 for request_access taking the calls themselves (30,789 and 14,811 measured): one card per task.
 // 1.8 (9.4): +100 for net_diag's dns_path and path actions and its `src` parameter (24,048 measured).
 // warnings of 5.9 use too (23,856 and 12,825 measured). uci_get now has three modes, so it joins toolBudgets.
 const (
-	catalogueBudgetBytes = 30560 // all tools, marshalled as tools/list sends them (1.4: offset, logread mode/baseline, system_status mode, net_diag actions; 1.5: service_list detail, opkg; 1.8: net_diag throughput/capture and filter, +196; 1.8: outputSchema for network_clients and wg_list_clients, +1142; 1.8: system_status history, +74; 1.8: outputSchema for system_status and service_list, +740, nested objects left loose; 1.8: outputSchema for pkg_query's installed and upgradable lists, +264; 1.8: outputSchema for uci_get, logread and exec, +409, item lists left loose; 1.8: request_access, +636, wants is a plain list of strings); 1.8: uci_get view=vlan_matrix (7.6, +107) and net_diag bufferbloat (7.7, +40), +179 with the descriptions of both kept to one clause; 6.3: client_access, +1337; 6.4: sysupgrade action=plan, +18; 6.5: managed_file, +976; 6.3: client_access kick, +147; 6.5: managed_file kind path, +87
-	catalogueProseBudget = 14740 // descriptions plus input-property descriptions only
+	catalogueBudgetBytes = 30800 // all tools, marshalled as tools/list sends them (1.4: offset, logread mode/baseline, system_status mode, net_diag actions; 1.5: service_list detail, opkg; 1.8: net_diag throughput/capture and filter, +196; 1.8: outputSchema for network_clients and wg_list_clients, +1142; 1.8: system_status history, +74; 1.8: outputSchema for system_status and service_list, +740, nested objects left loose; 1.8: outputSchema for pkg_query's installed and upgradable lists, +264; 1.8: outputSchema for uci_get, logread and exec, +409, item lists left loose; 1.8: request_access, +636, wants is a plain list of strings); 1.8: uci_get view=vlan_matrix (7.6, +107) and net_diag bufferbloat (7.7, +40), +179 with the descriptions of both kept to one clause; 6.3: client_access, +1337; 6.4: sysupgrade action=plan, +18; 6.5: managed_file, +976; 6.3: client_access kick, +147; 6.5: managed_file kind path, +87
+	catalogueProseBudget = 14820 // descriptions plus input-property descriptions only
 	toolBudgetBytes      = 1500  // any one tool, except those below
 )
 

@@ -113,6 +113,7 @@ function lookOnly(client, expires) {
 		mk(3, [ 'sysupgrade' ], [ 'list', 'test', 'check' ]),
 	];
 }
+const ROOT_CMD = 'sh -c "reload_config && logger done"';
 function fresh() {
 	calls.length = 0; notes.length = 0; modals.length = 0; writable = true; decideReply = null; statusFails = false;
 	state = {
@@ -128,7 +129,8 @@ function fresh() {
 			requests: [
 				{ id: 'aaaa1111', client: 'claude-code', tool: 'uci_apply', scope: 'wireless.radio1.disabled', family: 'wireless.*',
 					args: 'set wireless.radio1.disabled=1', state: 'open', created: iso(-41e3), expires: iso(500e3) },
-				{ id: 'bbbb2222', client: 'claude-code', tool: 'exec', scope: 'sh', family: 'sh', args: '', state: 'open',
+				{ id: 'bbbb2222', client: 'claude-code', tool: 'exec', scope: 'sh', family: 'sh', args: ROOT_CMD, state: 'open',
+					items: [ { tool: 'exec', scope: 'sh', args: ROOT_CMD, root: true } ],
 					created: iso(-5e3), expires: iso(500e3) },
 				{ id: 'cccc3333', client: 'claude-code', tool: 'logread', scope: '*', family: '*', args: '', state: 'allowed',
 					created: iso(-99e3), expires: iso(500e3) },
@@ -199,61 +201,152 @@ fresh();
 	assert.match(find(c, x => x.attrs['data-act'] === 'remove-access')[0].attrs.class, /mcp-sep/, 'a gap before the destructive button');
 }
 
-// 3. Allow for 15 minutes is the narrow, primary answer; the card then collapses to one line with Undo
+// 3. Allow is for what was asked, long enough for a task; the card then collapses to one line with Undo
 fresh();
 {
 	const { root } = await load();
 	const c = card(root, 'aaaa1111');
-	const quick = byAct(c, 'allow-once')[0];
-	assert.match(quick.attrs.class, /cbi-button-action/, 'the narrowest choice is the primary button');
-	quick.listeners.click();
+	const go = byAct(c, 'allow')[0];
+	assert.match(go.attrs.class, /cbi-button-action/, 'the primary button');
+	assert.match(text(go), /Allow for 4 hours/);
+	assert.doesNotMatch(byAct(c, 'allow-once')[0].attrs.class, /cbi-button-action/);
+	go.listeners.click();
 	await flush();
-	assert.deepEqual(calls[0], [ 'decide', [ 'aaaa1111', 'allow', 'exact', '15m', false ] ]);
+	assert.deepEqual(calls[0], [ 'decide', [ 'aaaa1111', 'allow', 'exact', '4h', false, 0, false ] ]);
 	assert.equal(card(root, 'aaaa1111'), undefined, 'the answered card is gone');
 	const line = find(pane(root, 'overview'), x => x.attrs['data-answered'] === 'aaaa1111')[0];
-	assert.match(text(line), /Allowed for 15 minutes · Claude Code asked to turn off Wi-Fi radio 1/);
+	assert.match(text(line), /Allowed for 4 hours · Claude Code asked to turn off Wi-Fi radio 1/);
 	byAct(line, 'undo')[0].listeners.click();
 	await flush();
 	assert.deepEqual(calls[1], [ 'revoke', [ 'claude-code', 4, false ] ], 'Undo removes the block the answer wrote');
 	assert.equal(find(pane(root, 'overview'), x => x.attrs['data-answered']).length, 0);
 }
-
-// 3b. Several waiting requests from one assistant: one button answers them all, each with the narrow 15-minute grant.
-// A request that needs full control stays out of it.
 fresh();
 {
-	const mk = (id, scope) => ({ id, client: 'claude-code', tool: 'pkg_config_resolve', scope, family: scope, args: '', state: 'open', created: iso(-9e3), expires: iso(500e3) });
-	state.st.requests.push(mk('dddd4444', '/etc/config/chrony'), mk('eeee5555', '/etc/config/dhcp'));
+	const { root } = await load();
+	byAct(card(root, 'aaaa1111'), 'allow-once')[0].listeners.click();
+	await flush();
+	assert.deepEqual(calls[0], [ 'decide', [ 'aaaa1111', 'allow', 'exact', '15m', false, 0, false ] ], 'the short answer is one click too');
+}
+
+// 3b. One task, one card: every permission and every root command on it, one answer for all.
+const item = (tool, scope, args, isRoot) => ({ tool, scope, family: scope, args: args || '', root: !!isRoot });
+const task = (rev, items) => ({ id: 'task0001', client: 'claude-code', tool: items[0].tool, scope: items[0].scope, family: '', args: '', rev, items,
+	state: 'open', created: iso(-9e3), expires: iso(3500e3) });
+const MIXED = () => [ item('uci_apply', 'wireless.radio1.disabled', 'set wireless.radio1.disabled=1'), item('pkg_change', 'tcpdump'),
+	item('service_control', 'dnsmasq.restart'), item('exec', 'sh', ROOT_CMD, true), item('exec', 'reload_config', 'reload_config', true) ];
+const tick = c => { const [ b ] = find(c, x => x.attrs.type === 'checkbox'); b.checked = !b.checked; b.listeners.change(); };
+fresh();
+{
+	state.st.requests = [ task(3, MIXED()) ];
 	const { root } = await load();
 	const ov = pane(root, 'overview');
-	const [ bulk ] = find(ov, x => x.attrs['data-bulk'] === 'claude-code');
-	assert.ok(bulk, 'a row for the assistant with several requests');
-	assert.match(text(bulk), /Claude Code has 3 requests waiting/, 'the root-shell request is not counted');
-	assert.match(text(byAct(bulk, 'allow-all')[0]), /Allow all 3 for 15 minutes/);
-	assert.match(byAct(bulk, 'allow-all')[0].attrs.class, /cbi-button-action/);
-	byAct(bulk, 'allow-all')[0].listeners.click();
+	assert.equal(find(ov, x => x.attrs['data-request']).length, 1, 'one card for the task');
+	let c = card(root, 'task0001');
+	const t = text(c);
+	assert.match(t, /Claude Code asks for 5 permissions/);
+	assert.match(t, /turn off Wi-Fi radio 1/);
+	assert.match(t, /install or remove software/);
+	assert.deepEqual(find(c, x => 'data-root-call' in x.attrs).map(text), [ ROOT_CMD, 'reload_config' ], 'each root command in full');
+	assert.match(t, /These 2 root commands, exactly as written and nothing else/);
+	assert.equal(byAct(c, 'menu').length, 0, 'no wider choices on a list');
+
+	// without the tick the root commands are left out, and the button says so
+	const go = byAct(c, 'allow-list')[0];
+	assert.match(text(go), /Allow only the 3 without root for 4 hours/);
+	assert.doesNotMatch(go.attrs.class, /cbi-button-action/, 'a card with root commands has no primary button');
+	tick(c);
+	assert.match(text(go), /Allow all 5 for 4 hours/);
+	const dur = find(c, x => x.tag === 'select')[0];
+	dur.value = '1h'; dur.listeners.change();
+	assert.match(text(go), /Allow all 5 for 1 hour/);
+	go.listeners.click();
 	await flush();
-	assert.deepEqual(calls.map(c => c[1].slice(0, 4)),
-		[ [ 'aaaa1111', 'allow', 'exact', '15m' ], [ 'dddd4444', 'allow', 'exact', '15m' ], [ 'eeee5555', 'allow', 'exact', '15m' ] ],
-		'one decide per request, narrowest breadth, none for the full-control one');
-	assert.ok(card(root, 'bbbb2222'), 'the root-shell request is still waiting for its own answer');
-	assert.equal(find(pane(root, 'overview'), x => x.attrs['data-bulk']).length, 0, 'no bulk row for a single waiting request');
-	const [ line ] = find(pane(root, 'overview'), x => x.attrs['data-answered']);
-	assert.match(text(line), /Allowed for 15 minutes/);
-	assert.match(text(line), /asked to do 3 things/, 'different requests are counted, not listed');
-	assert.equal(byAct(line, 'undo').length, 1, 'one Undo takes the whole answer back');
+	assert.deepEqual(calls, [ [ 'decide', [ 'task0001', 'allow', 'exact', '1h', true, 3, false ] ] ], 'one answer for the whole list');
+	assert.match(text(find(ov, x => x.attrs['data-answered'])[0]), /Allowed for 1 hour · Claude Code asked to do 5 things/);
 }
 fresh();
 {
-	const mk = (id, scope) => ({ id, client: 'claude-code', tool: 'pkg_config_resolve', scope, family: scope, args: '', state: 'open', created: iso(-9e3), expires: iso(500e3) });
-	state.st.requests[0].state = 'allowed';
-	state.st.requests.push(mk('dddd4444', '/etc/config/chrony'), mk('eeee5555', '/etc/config/dhcp'));
+	state.st.requests = [ task(3, MIXED()) ];
 	const { root } = await load();
-	byAct(find(pane(root, 'overview'), x => x.attrs['data-bulk'])[0], 'deny-all')[0].listeners.click();
+	byAct(card(root, 'task0001'), 'allow-list')[0].listeners.click();
 	await flush();
-	assert.deepEqual(calls.map(c => c[1][1]), [ 'deny', 'deny' ]);
-	assert.deepEqual(calls.map(c => c[1][0]), [ 'dddd4444', 'eeee5555' ]);
-	assert.match(text(find(pane(root, 'overview'), x => x.attrs['data-answered'])[0]), /Denied · Claude Code asked to .* \(2 requests\)/);
+	assert.deepEqual(calls, [ [ 'decide', [ 'task0001', 'allow', 'exact', '4h', false, 3, true ] ] ], 'unticked: root is skipped, not confirmed');
+	assert.match(text(find(pane(root, 'overview'), x => x.attrs['data-answered'])[0]), /asked to do 5 things \(root commands refused\)/);
+}
+fresh();
+{
+	state.st.requests = [ task(1, MIXED().slice(0, 3)) ];
+	const { root } = await load();
+	const c = card(root, 'task0001');
+	assert.equal(find(c, x => x.attrs.type === 'checkbox').length, 0, 'nothing to tick without root commands');
+	const go = byAct(c, 'allow-list')[0];
+	assert.match(text(go), /Allow all 3 for 4 hours/);
+	assert.match(go.attrs.class, /cbi-button-action/);
+	byAct(c, 'deny')[0].listeners.click();
+	await flush();
+	assert.equal(calls[0][1][1], 'deny');
+	assert.match(text(find(pane(root, 'overview'), x => x.attrs['data-answered'])[0]), /Denied · Claude Code asked to do 3 things/);
+}
+
+// 3b2. Every area a change touches is named, and an unknown one is not hidden behind a known one
+fresh();
+{
+	state.st.requests = [ task(0, [ item('uci_apply', 'network.wg0 network.wg0.proto firewall.wg_in'), item('uci_get', 'dhcp uhttpd'), item('pkg_change', 'x') ]) ];
+	const t = text(card((await load()).root, 'task0001'));
+	assert.match(t, /change the network settings and the firewall settings/);
+	assert.doesNotMatch(t, /read the address/, 'uhttpd is on the list too');
+	state.st.requests = [ { ...task(0, MIXED()), items: undefined, tool: 'uci_apply', scope: 'network.wg0 firewall.wg_in', family: 'network.* firewall.*' } ];
+	const { root } = await load();
+	assert.match(text(card(root, 'task0001')), /Why it matters: A mistake can cut you off.*Can open or close access from the internet/);
+	byAct(card(root, 'task0001'), 'menu')[0].listeners.click();
+	assert.doesNotMatch(text(card(root, 'task0001')), /similar network changes/, 'the wider choice covers the firewall too');
+}
+
+// 3c. A tick is for the list as it was: a root command added later is not covered by it
+fresh();
+{
+	state.st.requests = [ task(1, MIXED().slice(0, 4)) ];
+	const { root } = await load();
+	tick(card(root, 'task0001'));
+	byAct(card(root, 'task0001'), 'details')[0].listeners.click();
+	assert.equal(find(card(root, 'task0001'), x => x.attrs.type === 'checkbox')[0].checked, true, 'a redraw keeps the tick');
+	Object.assign(state.st.requests[0], task(2, MIXED()));
+	byAct(card(root, 'task0001'), 'details')[0].listeners.click();
+	const c = card(root, 'task0001');
+	assert.equal(find(c, x => x.attrs.type === 'checkbox')[0].checked, false, 'the list grew: read it again');
+	assert.match(text(byAct(c, 'allow-list')[0]), /Allow only the 3 without root/);
+}
+
+// 3d. The list grew between the last poll and the click: the service refuses, and the owner is told to look again
+fresh();
+{
+	state.st.requests = [ task(1, MIXED().slice(0, 3)) ];
+	decideReply = () => ({ error: 'request task0001 has changed since it was shown', code: 'changed' });
+	const { root } = await load();
+	byAct(card(root, 'task0001'), 'allow-list')[0].listeners.click();
+	await flush();
+	assert.match(notes[0], /the list changed while you were reading it/);
+	assert.ok(card(root, 'task0001'), 'the card stays');
+	assert.equal(modals.length, 0);
+}
+
+// 3e. Granted root commands are listed as they are; they do not switch "run a command as root" on
+fresh();
+{
+	state.st.policies.push({ index: 4, client: 'claude-code', tools: [ 'exec' ], scopes: [], calls: [ ROOT_CMD ], expires: iso(3600e3), expired: false, enabled: true });
+	const { root } = await load();
+	assert.match(text(abilityRow(root, 'exec')), /Off/);
+	const [ g ] = find(pane(root, 'overview'), x => 'data-call-grant' in x.attrs);
+	assert.match(text(g), /1 exact root command/);
+	assert.ok(text(g).includes(ROOT_CMD));
+	assert.equal(g.attrs.open, undefined, 'closed to begin with');
+	g.open = true; g.listeners.toggle();
+	byAct(card(root, 'aaaa1111'), 'details')[0].listeners.click(); // any redraw, as the poll does every 5 s
+	assert.equal(find(pane(root, 'overview'), x => 'data-call-grant' in x.attrs)[0].attrs.open, '', 'a redraw does not close it');
+	byAct(g, 'remove-calls')[0].listeners.click();
+	await flush();
+	assert.deepEqual(calls, [ [ 'revoke', [ 'claude-code', 4, false ] ] ]);
 }
 
 // 4. The wider choices: this and similar changes, for eight hours
@@ -275,35 +368,29 @@ fresh();
 	assert.match(text(byAct(c, 'allow')[0]), /Allow for 8 hours/);
 	byAct(c, 'allow')[0].listeners.click();
 	await flush();
-	assert.deepEqual(calls[0], [ 'decide', [ 'aaaa1111', 'allow', 'family', '8h', false ] ]);
+	assert.deepEqual(calls[0], [ 'decide', [ 'aaaa1111', 'allow', 'family', '8h', false, 0, false ] ]);
 }
 
-// 5. A Full control request: red, Deny first, no wider choices, and a second confirmation before anything is written
+// 5. One root command: written out, red, no wider choices, and nothing to press until the box is ticked
 fresh();
 {
 	const { root } = await load();
 	const c = card(root, 'bbbb2222');
 	assert.match(c.attrs.class, /mcp-req-full/);
 	assert.match(text(c), /Claude Code wants to run a command as root/);
-	assert.match(text(c), /A root command has no limits/);
-	assert.match(text(c), /Full control/);
+	assert.match(text(c), /This root command, exactly as written and nothing else/);
+	assert.ok(text(c).includes(ROOT_CMD), 'the command itself');
+	assert.match(text(c), /not undone automatically/);
 	assert.equal(byAct(c, 'menu').length, 0, 'no wider choices on a root command');
 	assert.equal(byAct(c, 'allow-once').length, 0);
-	const acts = find(c, x => x.tag === 'button').map(b => b.attrs['data-act']);
-	assert.equal(acts[0], 'deny', 'Deny comes first');
-	assert.doesNotMatch(byAct(c, 'allow-full')[0].attrs.class, /cbi-button-action|cbi-button-negative/, 'not the primary button');
-	byAct(c, 'allow-full')[0].listeners.click();
-	await flush();
-	assert.equal(calls.length, 0, 'nothing is written by the first click');
-	let c2 = card(root, 'bbbb2222');
-	const go = byAct(c2, 'confirm-full')[0];
+	const go = byAct(c, 'allow-list')[0];
+	assert.doesNotMatch(go.attrs.class, /cbi-button-action|cbi-button-negative/, 'not the primary button');
 	assert.ok(go.disabled, 'disabled until the box is ticked');
-	const [ box ] = find(c2, x => x.attrs.type === 'checkbox');
-	box.checked = true; box.listeners.change();
+	tick(c);
 	assert.equal(go.disabled, false);
 	go.listeners.click();
 	await flush();
-	assert.deepEqual(calls[0], [ 'decide', [ 'bbbb2222', 'allow', 'exact', '15m', true ] ]);
+	assert.deepEqual(calls[0], [ 'decide', [ 'bbbb2222', 'allow', 'exact', '4h', true, 0, false ] ]);
 }
 
 // 6. Deny
@@ -312,7 +399,7 @@ fresh();
 	const { root } = await load();
 	byAct(card(root, 'aaaa1111'), 'deny')[0].listeners.click();
 	await flush();
-	assert.deepEqual(calls[0], [ 'decide', [ 'aaaa1111', 'deny', undefined, undefined, false ] ]);
+	assert.deepEqual(calls[0], [ 'decide', [ 'aaaa1111', 'deny', undefined, undefined, false, 0, false ] ]);
 	assert.match(text(find(pane(root, 'overview'), x => x.attrs['data-answered'])[0]), /Denied · Claude Code asked to turn off Wi-Fi radio 1/);
 }
 
@@ -1064,22 +1151,21 @@ fresh();
 	const { root } = await load();
 	const c = card(root, 'call0001');
 	assert.equal(byAct(c, 'allow-call').length, 1, 'one button to allow the call');
-	for (const a of [ 'allow-once', 'allow', 'menu', 'allow-full', 'confirm-full' ])
+	for (const a of [ 'allow-once', 'allow', 'menu', 'allow-list' ])
 		assert.equal(byAct(c, a).length, 0, a + ' is offered for a single call');
 	assert.match(text(c), /once/, 'the card says it is one call');
 	assert.ok(text(c).includes('{"argv":["ls","/"]}'), 'the arguments are on the card');
 	assert.match(text(c), /root command/, 'an exec call carries the root warning');
-	assert.equal(find(pane(root, 'overview'), x => x.attrs['data-bulk']).length, 0, 'two call requests are not one grant');
 	byAct(c, 'allow-call')[0].listeners.click();
 	await flush();
-	assert.deepEqual(calls[0], [ 'decide', [ 'call0001', 'allow', undefined, undefined, false ] ], 'no breadth and no duration are sent');
+	assert.deepEqual(calls[0], [ 'decide', [ 'call0001', 'allow', undefined, undefined, false, 0, false ] ], 'no breadth and no duration are sent');
 	const line = find(pane(root, 'overview'), x => x.attrs['data-answered'] === 'call0001')[0];
 	assert.match(text(line), /Allowed once/);
 	assert.equal(byAct(line, 'undo').length, 0, 'there is no grant to undo');
 	assert.equal(state.st.policies.length, 4, 'the page wrote no grant');
 	byAct(card(root, 'call0002'), 'deny')[0].listeners.click();
 	await flush();
-	assert.deepEqual(calls[1], [ 'decide', [ 'call0002', 'deny', undefined, undefined, false ] ]);
+	assert.deepEqual(calls[1], [ 'decide', [ 'call0002', 'deny', undefined, undefined, false, 0, false ] ]);
 }
 
 // 34. Text an agent chose is never markup (audit 6.7: LuCI puts a lone string child in with innerHTML,
@@ -1093,9 +1179,11 @@ fresh();
 			args: JSON.stringify({ argv: [ 'logger', P + 'ARGV' ] }), state: 'open', created: iso(-5e3), expires: iso(500e3) },
 		{ id: 'dddd4444', client: 'claude-code', tool: 'ubus_call', scope: P + 'SCOPE', family: P + 'FAMILY',
 			args: JSON.stringify({ note: P + 'GRANTARGS' }), state: 'open', created: iso(-9e3), expires: iso(500e3) },
+		task(1, [ item('uci_apply', P + 'ITEMSCOPE', P + 'ITEMARGS'), item('exec', 'sh', P + 'ROOTARGS', true), item(P + 'TOOL', P, P, true) ]),
 	];
 	state.st.policies.push({ index: 4, client: 'claude-code', tools: [ 'ubus_call' ], scopes: [ P + 'POLICY' ],
-		expires: iso(7200e3), expired: false, enabled: true });
+		expires: iso(7200e3), expired: false, enabled: true },
+		{ index: 5, client: 'claude-code', tools: [ 'exec' ], scopes: [], calls: [ P + 'CALLTEXT' ], expires: iso(7200e3), expired: false, enabled: true });
 	state.st.pending = [ { token: 't', client: 'claude-code', configs: [ P + 'CONFIG' ], deadline: iso(60e3) } ];
 	state.st.audit.push(
 		{ time: iso(-20e3), client: 'claude-code', tool: 'session', outcome: 'DENIED', summary: 'refused bridge session: command ' + P + 'HELLO' },
@@ -1106,7 +1194,7 @@ fresh();
 		for (const b of find(pane(root, name), x => [ 'details', 'raw' ].includes(x.attrs['data-act']))) b.listeners.click();
 	await flush();
 	const all = text(root);
-	for (const tag of [ 'ARGV', 'GRANTARGS', 'HELLO', 'AUDITERR' ])
+	for (const tag of [ 'ARGV', 'GRANTARGS', 'ITEMSCOPE', 'ITEMARGS', 'ROOTARGS', 'CALLTEXT', 'HELLO', 'AUDITERR' ])
 		assert.ok(all.includes(P.slice(0, 8)) && all.includes(tag), tag + ' is not on the page, so the check below proves nothing for it');
 	const leaked = htmlSinks.filter(h => h.includes('<img'));
 	assert.deepEqual(leaked, [], 'agent text was handed to LuCI as HTML');

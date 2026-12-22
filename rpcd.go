@@ -31,7 +31,7 @@ const rpcdActor = "luci"
 
 // rpcdDurations are the lengths the page offers. "never" is for the Permissions tab only, so a
 // request card cannot create a grant that does not expire.
-var rpcdDurations = []string{"15m", "1h", "8h", "1d", "7d"}
+var rpcdDurations = []string{"15m", "1h", "4h", "8h", "1d", "7d"}
 
 const rpcdDefaultDuration = "1h"
 
@@ -61,7 +61,7 @@ var rpcdMethods = []rpcdMethod{
 	{"settings", false, map[string]string{}, rpcdSettings},
 	{"tools", false, map[string]string{}, rpcdTools},
 	{"decide", true, map[string]string{"id": "String", "decision": "String", "breadth": "String",
-		"duration": "String", "confirm": "Boolean"}, rpcdDecide},
+		"duration": "String", "confirm": "Boolean", "rev": "Integer", "skip_root": "Boolean"}, rpcdDecide},
 	{"grant", true, map[string]string{"client": "String", "tool": "String", "scope": "String",
 		"duration": "String", "confirm": "Boolean", "replace": "Boolean"}, rpcdGrant},
 	{"revoke", true, map[string]string{"client": "String", "index": "Integer", "all": "Boolean"}, rpcdRevoke},
@@ -171,13 +171,9 @@ func scopeFamily(scope string) string {
 	return scope
 }
 
-// requestScopes splits the scope a request carries: a call that touches several things (pkg_change
-// with three packages) is held with their scopes joined by spaces, and a grant names each one.
-func requestScopes(r Request) []string {
-	if f := strings.Fields(r.Scope); len(f) > 0 {
-		return f
-	}
-	return []string{r.Scope}
+// covered reports whether grants already hold everything a request for grants lists.
+func (r Request) covered(cfg *Config, now time.Time) bool {
+	return len(r.Items) > 0 && !slices.ContainsFunc(r.Items, func(it RequestItem) bool { return !cfg.coversItem(r.Client, it, now) })
 }
 
 // scopeFamilies is scopeFamily for each scope, without repeats ("del.a del.b" is "del.*").
@@ -206,18 +202,17 @@ func (e rpcdEnv) listRequests(cfg *Config) ([]rpcdRequest, error) {
 	for _, r := range reqs {
 		if r.State == reqOpen {
 			// A grant closes a request for a grant, not one for a call: the grant is what makes it a call.
-			granted := false
-			if r.Kind != kindCall {
-				p, _, _ := cfg.authorise(r.Client, r.Tool, requestScopes(r), now)
-				granted = p != nil
-			}
-			if granted {
+			if r.Kind != kindCall && r.covered(cfg, now) {
 				r.State, r.Decider, r.Decided = reqAllowed, "policy", now
 			} else if now.After(r.Expires) {
 				r.State = reqExpired
 			}
 		}
-		out = append(out, rpcdRequest{r, strings.Join(scopeFamilies(requestScopes(r)), " ")})
+		r.Items = slices.Clone(r.Items)
+		for i := range r.Items {
+			r.Items[i].Bind = "" // nothing the page needs
+		}
+		out = append(out, rpcdRequest{r, strings.Join(scopeFamilies(strings.Fields(r.Scope)), " ")})
 	}
 	return out, nil
 }
@@ -291,51 +286,75 @@ func rpcdAudit(cfg *Config, env rpcdEnv, tool, client, scope, summary string) {
 		Client: "<" + rpcdActor + ">", Tool: tool, Scope: scope, Outcome: OutcomeOK, Summary: summary})
 }
 
-// planGrant is what Allow writes for a request at the chosen breadth, narrowest first. The result
-// must cover the very call that was refused, or the held call would never be released.
+// planGrant is what Allow writes for a request. Each ordinary item is a block of its own, because the
+// scopes of a block apply to every tool in it; the root calls share one, which covers exactly them.
+// A request for one ordinary permission can be widened (breadth, narrowest first); a list cannot.
+// The result must cover the very call that was refused, or the held call would never be released.
 func planGrant(r Request, breadth string) ([]presetPolicy, error) {
-	scopes := requestScopes(r)
-	var blocks []presetPolicy
-	switch breadth {
-	case "", "exact":
-		blocks = []presetPolicy{{tools: []string{r.Tool}, scopes: scopes}}
-	case "family":
-		blocks = []presetPolicy{{tools: []string{r.Tool}, scopes: scopeFamilies(scopes)}}
-	case "tool":
-		blocks = []presetPolicy{{tools: []string{r.Tool}, scopes: []string{"*"}}}
-	case "operator":
-		blocks, _ = expandPreset("@operator")
-	default:
+	if !slices.Contains([]string{"", "exact", "family", "tool", "operator"}, breadth) {
 		return nil, rpcdFail("unknown breadth %q (exact, family, tool or operator)", breadth)
 	}
+	if breadth == "" || breadth == "exact" {
+		var blocks []presetPolicy
+		var root presetPolicy
+		for _, it := range r.Items {
+			if !it.Root {
+				blocks = append(blocks, presetPolicy{tools: []string{it.Tool}, scopes: it.scopes()})
+				continue
+			}
+			if !slices.Contains(root.tools, it.Tool) {
+				root.tools = append(root.tools, it.Tool)
+			}
+			root.calls = append(root.calls, callLine(it))
+		}
+		if len(root.calls) > 0 {
+			blocks = append(blocks, root)
+		}
+		return blocks, nil
+	}
+	if len(r.Items) != 1 || r.Items[0].Root {
+		return nil, rpcdFail("a list of permissions and a root call are granted exactly as shown, not wider (%s)", breadth)
+	}
+	it := r.Items[0]
+	scopes := it.scopes()
+	var blocks []presetPolicy
+	switch breadth {
+	case "family":
+		blocks = []presetPolicy{{tools: []string{it.Tool}, scopes: scopeFamilies(scopes)}}
+	case "tool":
+		blocks = []presetPolicy{{tools: []string{it.Tool}, scopes: []string{"*"}}}
+	case "operator":
+		blocks, _ = expandPreset("@operator")
+	}
 	covered := slices.ContainsFunc(blocks, func(b presetPolicy) bool {
-		return slices.Contains(b.tools, r.Tool) && firstUncoveredOK(r.Tool, b.scopes, scopes)
+		return slices.Contains(b.tools, it.Tool) && firstUncoveredOK(it.Tool, b.scopes, scopes)
 	})
 	if !covered {
-		if _, note := rootCodeNote(r.Tool, scopes); note != "" {
+		if _, note := rootCodeNote(it.Tool, scopes); note != "" {
 			return nil, rpcdFail("that grant would not cover %s on %s: it names a program root runs, so only the exact grant covers it",
-				r.Tool, r.Scope)
+				it.Tool, it.Scope)
 		}
 		return nil, rpcdFail("that grant would not cover %s on %s (the operator preset leaves out the tools that bypass the safety rails): choose another breadth",
-			r.Tool, r.Scope)
+			it.Tool, it.Scope)
 	}
 	return blocks, nil
 }
 
 // writeGrants appends the blocks the way the CLI does: an expired grant for the same tools and
-// scopes is replaced, not piled up.
+// limits is replaced, not piled up.
 func writeGrants(configPath, client string, blocks []presetPolicy, duration string) error {
-	for _, b := range blocks {
-		if _, err := removeExpired(configPath, time.Now(), func(p *Policy) bool {
-			return p.Client == client && sameSet(p.Tools, b.tools) && sameSet(p.Scopes, b.scopes)
-		}); err != nil {
-			return err
-		}
-		if err := appendPolicy(configPath, client, strings.Join(b.tools, ","), strings.Join(b.scopes, " "), duration); err != nil {
-			return err
-		}
+	if len(blocks) == 0 {
+		return nil
 	}
-	return nil
+	if _, err := removeExpired(configPath, time.Now(), func(p *Policy) bool {
+		return p.Client == client && slices.ContainsFunc(blocks, func(b presetPolicy) bool {
+			calls, _, err := parseCallLines(b.calls)
+			return err == nil && sameSet(p.Tools, b.tools) && sameSet(p.Scopes, b.scopes) && sameSet(p.Calls, calls)
+		})
+	}); err != nil {
+		return err
+	}
+	return appendPolicies(configPath, client, blocks, duration)
 }
 
 func rpcdDecide(env rpcdEnv, raw json.RawMessage) (any, error) {
@@ -345,6 +364,8 @@ func rpcdDecide(env rpcdEnv, raw json.RawMessage) (any, error) {
 		Breadth  string `json:"breadth"`
 		Duration string `json:"duration"`
 		Confirm  bool   `json:"confirm"`
+		Rev      *int   `json:"rev"`       // the list the owner saw; needed once a request has more than one item
+		SkipRoot bool   `json:"skip_root"` // allow the rest and refuse the root calls
 	}
 	if err := decodeArgs(raw, &in); err != nil {
 		return nil, err
@@ -400,16 +421,32 @@ func rpcdDecide(env rpcdEnv, raw json.RawMessage) (any, error) {
 		rpcdAudit(cfg, env, "decide", r.Client, r.Scope, fmt.Sprintf("%s %s by %s: %s", r.ID, verb, rpcdActor, r.Tool))
 		return map[string]any{"id": r.ID, "state": string(state)}, nil
 	}
-	if p, _, _ := cfg.authorise(r.Client, r.Tool, requestScopes(*r), now); p != nil {
+	if r.covered(cfg, now) {
 		return nil, rpcdFail("request %s is already allowed by an existing grant", r.ID)
+	}
+	// Only what the owner has seen is allowed. A refusal needs no such care: it grants nothing.
+	if in.Decision == "allow" && (in.Rev == nil && (r.Rev > 0 || len(r.Items) > 1) || in.Rev != nil && *in.Rev != r.Rev) {
+		return nil, rpcdError{Code: "changed", Msg: fmt.Sprintf("request %s has changed since it was shown: read the list again, then answer", r.ID)}
 	}
 
 	summary := fmt.Sprintf("%s denied by %s", r.ID, rpcdActor)
-	state := reqDenied
+	state, skipped := reqDenied, 0
 	if in.Decision == "allow" {
+		root := r.rootItems()
+		if in.SkipRoot && root > 0 {
+			if root == len(r.Items) {
+				return nil, rpcdFail("request %s lists only root calls: allow them or deny it", r.ID)
+			}
+			r.setItems(slices.DeleteFunc(slices.Clone(r.Items), func(it RequestItem) bool { return it.Root }))
+			skipped, root = root, 0
+		}
 		blocks, err := planGrant(*r, in.Breadth)
 		if err != nil {
 			return nil, err
+		}
+		if root > 0 && !in.Confirm {
+			return nil, rpcdError{Code: "needs_confirm", Msg: fmt.Sprintf(
+				"this lets %s run %d root call(s), exactly as listed: each can do anything a root shell can", r.Client, root)}
 		}
 		var hit []string
 		for _, b := range blocks {
@@ -429,6 +466,9 @@ func rpcdDecide(env rpcdEnv, raw json.RawMessage) (any, error) {
 			breadth = "exact"
 		}
 		summary = fmt.Sprintf("%s allowed by %s: %s on %s for %s (%s)", r.ID, rpcdActor, r.Tool, r.Scope, in.Duration, breadth)
+		if skipped > 0 {
+			summary += fmt.Sprintf("; %d root call(s) refused", skipped)
+		}
 	}
 	r.State, r.Decider, r.Decided = state, rpcdActor, now
 	if err := writeMirror(env.requestsPath, reqs); err != nil {

@@ -86,8 +86,12 @@ A denial today is a line in `audit.jsonl` with no id. v1.6 turns it into a **req
 | `created`, `expires` | now, now + `request_ttl` |
 | `state` | `open` → `allowed` / `denied` / `expired` |
 
-- **Dedupe**: an open request with the same client, tool and scope is reused; its `last_seen` is updated.
-- **Caps**: 5 open per client, 50 in all. Over the cap, the call is denied as today with no new request.
+- **One request per client** (2.0): it holds `items`, each a tool with its scopes, or one exact root call. A further
+  refused call joins it; one already listed only updates `last_seen`. `rev` counts the changes to the list. An answer
+  names the `rev` it is for, and is refused with the code `changed` when the list has grown since.
+- **Caps**: 30 items per request, 50 requests in all. Over the cap, the call is denied as today with no new request.
+- **Expiry** starts again when an item is added (not when a call is repeated). The owner is told of a new request once,
+  and again only when something is added more than 10 minutes later.
 - **Storage**: in daemon memory, mirrored to `/var/run/openwrt-mcp/requests.json` (0600, atomic rename) so the rpcd
   plugin can read it. RAM only: a reboot clears requests, which is the right outcome.
 - **Decisions are claims**: the rpcd plugin marks a request decided under a lock; a second decision on the same id
@@ -123,6 +127,10 @@ capped at 200 characters.
 
 ### Grant breadth
 
+Since 2.0 a request with several items, or with a root call, is granted exactly as listed: one policy block per ordinary
+item and one block with `list calls` for the root calls, all in one write. `skip_root` grants the ordinary items and
+refuses the root calls. The rest of this section is about a request for one ordinary permission.
+
 The **Allow** button writes the narrowest grant by default: the tool, on the exact scope that failed. A select widens
 it, from narrowest to widest:
 
@@ -131,7 +139,7 @@ it, from narrowest to widest:
 3. this tool on every scope;
 4. the `@operator` preset.
 
-Durations: 15 min, **1 hour** (default), 8 hours, 1 day, 7 days. "Never" is available only on the *Permissions* tab,
+Durations: 15 min, 1 hour, **4 hours** (the page's default since 2.0; a call to `decide` without one gets 1 hour), 8 hours, 1 day, 7 days. "Never" is available only on the *Permissions* tab,
 not in the request card. Every grant is written with `appendPolicy` and `replaceExpired`, the same code as the CLI,
 so the shell-equivalent check (3.7) applies: a request for `exec sh` shows the root-shell warning and needs a
 second confirmation.
@@ -146,7 +154,7 @@ Logic stays in Go, shared with the CLI and tested there.
 |---|---|---|
 | `status` | read | what `status --json` returns today, plus requests, permit-all state and client list |
 | `requests` | read | open and recently decided requests |
-| `decide` `{id, decision, breadth, duration}` | write | claims the request; on `allow` writes the grant |
+| `decide` `{id, decision, breadth, duration, confirm, rev, skip_root}` | write | claims the request; on `allow` writes the grant. `confirm` is needed for root calls, `rev` for a list |
 | `revoke` `{client, index \| all}` | write | removes grant blocks (narrows only) |
 | `revoke_tools` `{client, tools}` | write | takes single tools out of the client's blocks, keeping each block's scopes and expiry (a preset writes one block for many abilities; the page's per-ability switch needs this). Narrows only |
 | `grant_preset` `{client, preset, duration}` | write | `@readonly`, `@operator` |
@@ -167,11 +175,11 @@ Open question: whether rpcd passes the LuCI user name to an exec plugin. If it d
 
 **Always on top, above the tabs** (rendered only when there is something to show):
 
-- **Requests**: one card per open request, newest first, with the countdown of a held call. Several requests from one
-  client get an "Allow all N" button that uses the narrowest breadth for each, for 15 minutes, 1 hour or 8 hours as chosen
-  next to it. A client that makes its calls one after another cannot show them together by itself (each call holds
-  until it is answered), so it calls `request_access` first with everything it will need: that opens all the requests
-  at once, without waiting, and grants nothing.
+- **Requests**: one card per open request, newest first, with the countdown of a held call. A client
+  has one card for grants, and one button answers all of it. Root commands stand in their own block, written out, with a
+  checkbox: unticked, the button allows the rest and refuses them. A client that makes its calls one after another
+  cannot show them together by itself (each call holds until it is answered), so it calls `request_access` first with
+  the calls it will make: the daemon works out what they lack, puts it on the card without waiting, and grants nothing.
 - **Permit all active**: a red banner, "claude-code has full root access until 14:30 — [End now]".
 - **Rollback pending**: today's `uci_apply` deadline, now as a countdown.
 

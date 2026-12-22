@@ -108,3 +108,22 @@ func dropDeclaredNulls(v any, s *jsonschema.Schema) bool {
 	}
 	return changed
 }
+
+// decodeCall reads the arguments of a call that is only being asked about (request_access) as the
+// real call would be read: declared nulls dropped, checked against the tool's schema, a field the
+// tool does not have refused.
+func decodeCall(raw json.RawMessage, schema *jsonschema.Schema, in any) error {
+	raw = stripNulls(raw, schema)
+	var doc any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return invalid("arguments are not JSON: %v", err)
+	}
+	rs, err := schema.CloneSchemas().Resolve(nil)
+	if err != nil {
+		return err
+	}
+	if err := rs.Validate(doc); err != nil {
+		return invalid("arguments do not fit the tool: %v", err)
+	}
+	return json.Unmarshal(raw, in)
+}

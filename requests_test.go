@@ -86,8 +86,8 @@ func TestARequestHoldsTheFactsTheDaemonDerived(t *testing.T) {
 
 func TestTheArgumentHashIgnoresKeyOrderAndSeparatesDifferentCalls(t *testing.T) {
 	rs, _ := newStore(t)
-	a, _ := rs.Open(t0, ttl10, "c", "exec", "a", map[string]any{"x": 1, "y": 2})
-	b, _ := rs.Open(t0, ttl10, "c", "exec", "b", map[string]any{"y": 2, "x": 1})
+	a, _ := rs.Open(t0, ttl10, "a", "exec", "a", map[string]any{"x": 1, "y": 2})
+	b, _ := rs.Open(t0, ttl10, "b", "exec", "b", map[string]any{"y": 2, "x": 1})
 	c, _ := rs.Open(t0, ttl10, "c", "exec", "c", map[string]any{"x": 1, "y": 3})
 	if a.ArgsHash != b.ArgsHash {
 		t.Error("the same arguments in another key order hash differently")
@@ -124,26 +124,29 @@ func TestARepeatedDenialReusesTheOpenRequest(t *testing.T) {
 	if len(rs.List(t0)) != 1 || eventsOf(events, "request") != 1 {
 		t.Errorf("%d requests, %d request events; want 1 and 1", len(rs.List(t0)), eventsOf(events, "request"))
 	}
-	for name, other := range map[string][3]string{
-		"client": {"d", "uci_apply", "wireless.*"}, "tool": {"c", "exec", "wireless.*"}, "scope": {"c", "uci_apply", "network.*"},
-	} {
-		if r, _ := rs.Open(t0, ttl10, other[0], other[1], other[2], nil); r.ID == a.ID {
-			t.Errorf("a different %s was folded into the first request", name)
-		}
+	if r, _ := rs.Open(t0, ttl10, "d", "uci_apply", "wireless.*", nil); r.ID == a.ID {
+		t.Error("another client was folded into the first request")
 	}
 }
 
 func TestAClientHoldsAtMostFiveOpenRequests(t *testing.T) {
 	rs, _ := newStore(t)
+	call := func(client, bind string) bool {
+		_, ok := rs.OpenCall(t0, ttl10, client, "exec", "ls", nil, bind)
+		return ok
+	}
 	for i := 0; i < maxOpenPerClient; i++ {
-		if _, ok := rs.Open(t0, ttl10, "c", "exec", fmt.Sprint("s", i), nil); !ok {
+		if !call("c", fmt.Sprint("s", i)) {
 			t.Fatalf("request %d of %d refused", i+1, maxOpenPerClient)
 		}
 	}
-	if _, ok := rs.Open(t0, ttl10, "c", "exec", "one-too-many", nil); ok {
+	if call("c", "one-too-many") {
 		t.Error("a sixth open request was accepted")
 	}
-	if _, ok := rs.Open(t0, ttl10, "c", "exec", "s0", nil); !ok {
+	if _, ok := rs.Open(t0, ttl10, "c", "uci_get", "network", nil); ok {
+		t.Error("a request for a grant was accepted over the cap")
+	}
+	if !call("c", "s0") {
 		t.Error("a repeat of an open request was refused at the cap: it adds nothing")
 	}
 	if _, ok := rs.Open(t0, ttl10, "other", "exec", "s0", nil); !ok {
@@ -154,7 +157,7 @@ func TestAClientHoldsAtMostFiveOpenRequests(t *testing.T) {
 func TestAtMostFiftyRequestsAreOpenInAll(t *testing.T) {
 	rs, _ := newStore(t)
 	for i := 0; i < maxOpenTotal; i++ {
-		if _, ok := rs.Open(t0, ttl10, fmt.Sprint("c", i/2), "exec", fmt.Sprint("s", i), nil); !ok {
+		if _, ok := rs.Open(t0, ttl10, fmt.Sprint("c", i), "exec", "s", nil); !ok {
 			t.Fatalf("request %d of %d refused", i+1, maxOpenTotal)
 		}
 	}
@@ -167,7 +170,7 @@ func TestDecidedAndExpiredRequestsFreeTheirPlaceUnderTheCaps(t *testing.T) {
 	rs, _ := newStore(t)
 	ids := make([]string, 0, maxOpenPerClient)
 	for i := 0; i < maxOpenPerClient; i++ {
-		r, _ := rs.Open(t0, ttl10, "c", "exec", fmt.Sprint("s", i), nil)
+		r, _ := rs.OpenCall(t0, ttl10, "c", "exec", "ls", nil, fmt.Sprint("s", i))
 		ids = append(ids, r.ID)
 	}
 	if _, err := rs.Decide(ids[0], false, "luci", t0); err != nil {
@@ -481,7 +484,7 @@ func TestARateLimitedCallOpensNoRequest(t *testing.T) {
 func TestACallAtTheRequestCapIsDeniedAsBeforeWithNoNewRequest(t *testing.T) {
 	s := testServer(t, uciGrant("c"))
 	for i := 0; i < maxOpenPerClient; i++ {
-		s.requests.Open(time.Now(), ttl10, "c", "uci_get", fmt.Sprint("other", i), nil)
+		s.requests.OpenCall(time.Now(), ttl10, "c", "uci_get", "other", nil, fmt.Sprint(i))
 	}
 	out, isErr := callText(t, connectClient(t, s, "c"), "uci_get", uciGetCall)
 	if !isErr || !strings.Contains(out, "grant it:") || strings.Contains(out, "LuCI") {
@@ -770,27 +773,6 @@ func TestTwoHeldCallsFromTwoClientsAreAnsweredSeparately(t *testing.T) {
 	grant(t, s, policyFor("alice", []string{"uci_get"}, "wireless"))
 	if r := expectResult(t, a, "alice after her grant"); r.isErr {
 		t.Errorf("alice: %+v, want her call to run", r)
-	}
-}
-
-// A request that asks for the same scopes and more replaces the older one: one card, one tap.
-// A request with a scope the new one lacks stays open.
-func TestAWiderRequestReplacesTheNarrowerOnes(t *testing.T) {
-	rs, events := newStore(t)
-	one, _ := rs.Open(t0, ttl10, "c", "uci_apply", "usteer.x.a", nil)
-	other, _ := rs.Open(t0, ttl10, "c", "uci_apply", "wireless.y", nil)
-	wide, _ := rs.Open(t0, ttl10, "c", "uci_apply", "usteer.x.a usteer.x.b", nil)
-	if got, _ := rs.Get(one.ID, t0); got.State != reqExpired {
-		t.Errorf("the narrower request is %s, want expired", got.State)
-	}
-	if got, _ := rs.Get(other.ID, t0); got.State != reqOpen {
-		t.Errorf("a request with a scope the new one lacks is %s, want open", got.State)
-	}
-	if got, _ := rs.Get(wide.ID, t0); got.State != reqOpen {
-		t.Errorf("the new request is %s", got.State)
-	}
-	if eventsOf(events, "expire") != 1 {
-		t.Errorf("want one expire event, got %d", eventsOf(events, "expire"))
 	}
 }
 

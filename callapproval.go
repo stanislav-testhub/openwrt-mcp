@@ -226,16 +226,25 @@ func (s *Server) applyCallAnswer(r Request, ans *mcp.ElicitResult, needMFA bool,
 	return callApproval{}, false
 }
 
+// settlesOwnApply are the tools that finish a change the client was allowed to make. They need no
+// grant: the tool itself refuses a token of another client (ownsPending), and the owner's yes to the
+// change is the yes to keeping it. Asking again while the rollback timer runs lost good changes. What
+// the owner put on them, approve_tools or mfa_tools, still holds.
+var settlesOwnApply = map[string]bool{"uci_confirm": true, "uci_rollback": true}
+
 // gate is the policy step of a call: the grant check, the approval of a missing grant (8.2, 8.9),
 // then the approval of the call itself when the policy marks it `approve`. It is a method, not part
 // of addTool, because addTool is generic and its body is compiled once per tool.
 func (s *Server) gate(ctx context.Context, req *mcp.CallToolRequest, client, tool string, scopes []string, in, args any) approval {
-	p, reason, missing := s.cfg().authorise(client, tool, scopes, time.Now())
+	p, reason, missing := s.cfg().authoriseCall(client, tool, scopes, callBind(tool, in), time.Now())
+	if p == nil && missing != "" && settlesOwnApply[tool] {
+		p = &Policy{Client: client, Tools: []string{tool}, Enabled: true}
+	}
 	var note string
 	var release func()
 	var mfaDone bool
 	if p == nil {
-		a := s.awaitApproval(ctx, req.Session, req.Params.InputResponses, client, tool, scopes, reason, missing, args)
+		a := s.awaitApproval(ctx, req.Session, req.Params.InputResponses, client, tool, scopes, reason, missing, in, args)
 		if a.input != nil || a.p == nil {
 			return a
 		}

@@ -25,6 +25,9 @@ import (
 // store holds the requests, the mirror file lets the rpcd plugin (8.3) list them, and a held call
 // waits here for the answer. A request carries only what the daemon derived from the call: no
 // text the agent wrote, so the owner reads facts, not an argument.
+//
+// A client has one open request for grants, a card that lists everything it lacks (cards.go): a
+// further refused call, or request_access, adds to it. One task is then one answer, not one per call.
 
 const (
 	maxOpenPerClient  = 5
@@ -35,7 +38,7 @@ const (
 	// the operator's page both see the outcome.
 	requestKeepClosed = 10 * time.Minute
 
-	defaultRequestTTL  = 10 * time.Minute
+	defaultRequestTTL  = time.Hour
 	minRequestTTL      = time.Minute
 	maxRequestTTL      = 24 * time.Hour
 	defaultRequestWait = 300 * time.Second
@@ -68,6 +71,9 @@ const kindCall = "call"
 // callTokenTTL is how long an approved call may still be made, counted from the decision.
 const callTokenTTL = 5 * time.Minute
 
+// renotifyAfter: something added to a card this long after the owner was told of it is news again.
+const renotifyAfter = 10 * time.Minute
+
 type Request struct {
 	ID       string       `json:"id"`
 	Kind     string       `json:"kind,omitempty"`
@@ -83,24 +89,37 @@ type Request struct {
 	Decided  time.Time    `json:"decided,omitzero"`
 	Decider  string       `json:"decider,omitempty"`
 
+	// Items is what a request for grants asks for; Tool, Scope and Args above sum it up. Rev counts
+	// the changes to the list: an answer names the one it saw, so nothing added since is approved.
+	Items []RequestItem `json:"items,omitempty"`
+	Rev   int           `json:"rev,omitempty"`
+
 	// bind identifies the exact call a kindCall request is for. It is the hash of the raw arguments,
 	// so it is kept in memory only: the stored ArgsHash covers the redacted text, which two calls
 	// that differ in a masked value share.
 	bind string
+
+	notified time.Time // when onNew last ran for it
 }
 
-// key is what makes two requests the same one: client, tool and scope, plus the arguments for a call.
-func (r *Request) key() string { return requestKey(r.Client, r.Tool, r.Scope) + "\x00" + r.bind }
+// key is what makes two requests the same one: the client for grants, and the tool, the scope and
+// the arguments too for a call.
+func (r *Request) key() string {
+	if r.Kind != kindCall {
+		return r.Client
+	}
+	return r.Client + "\x00" + r.Tool + "\x00" + r.Scope + "\x00" + r.bind
+}
 
 type RequestStore struct {
 	mu    sync.Mutex
 	path  string
 	sink  func(AuditEvent)
 	extra func() []string // the owner's redact_extra names for the card text; nil: none
-	onNew func(Request)   // called for each newly opened request, with the lock held: it must not block
+	onNew func(Request)   // tells the owner of a new request, with the lock held: it must not block
 	byID  map[string]*Request
 	made  map[string][]time.Time // creation times per client, for the rate limit
-	byKey map[string]string      // client|tool|scope -> id of the open request
+	byKey map[string]string      // Request.key -> id of the open request
 
 	// The mirror as this process last wrote or read it, so adoptLocked re-reads only a file
 	// another process (the rpcd plugin) has changed since.
@@ -113,34 +132,84 @@ func NewRequestStore(path string, sink func(AuditEvent)) *RequestStore {
 		made: map[string][]time.Time{}, byKey: map[string]string{}}
 }
 
-func requestKey(client, tool, scope string) string { return client + "\x00" + tool + "\x00" + scope }
-
-// Open records a refusal as a request, or returns the open one for the same client, tool and
-// scope. ok is false at a cap or the rate limit: the call is then refused as it always was.
+// Open is OpenItems for one tool on some scopes.
 func (rs *RequestStore) Open(now time.Time, ttl time.Duration, client, tool, scope string, args any) (Request, bool) {
-	return rs.open(now, ttl, client, tool, scope, args, "", "")
+	text, hash := requestArgs(args, rs.extraNames())
+	return rs.OpenItems(now, ttl, client, []RequestItem{{Tool: tool, Scope: scope, Args: text, hash: hash}})
+}
+
+// OpenItems records what a client lacks: on its open card when it has one, otherwise as a new card.
+// ok is false at a cap or the rate limit: the call is then refused as it always was.
+func (rs *RequestStore) OpenItems(now time.Time, ttl time.Duration, client string, items []RequestItem) (Request, bool) {
+	if len(items) == 0 {
+		return Request{}, false
+	}
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	rs.sweepLocked(now)
+	if id, ok := rs.byKey[client]; ok {
+		r := rs.byID[id]
+		merged, added := mergeItems(r.Items, items)
+		if len(merged) > maxCardItems {
+			return Request{}, false
+		}
+		r.LastSeen = now // the expiry stays put: repeating a call must not keep a request open
+		if added {
+			r.setItems(merged)
+			r.Rev++
+			r.Expires = now.Add(ttl) // the owner has something new to read
+			rs.emit("request", r, fmt.Sprintf("added to %s: %s on %s", r.ID, items[0].Tool, orStar(items[0].Scope)))
+		}
+		rs.saveLocked()
+		if r.State == reqOpen {
+			if added && now.Sub(r.notified) > renotifyAfter {
+				rs.notifyLocked(now, r)
+			}
+			return *r, true
+		}
+		// Answered while this was being added: that answer was for the shorter list. Ask anew.
+	}
+	merged, _ := mergeItems(nil, items)
+	if len(merged) > maxCardItems {
+		return Request{}, false
+	}
+	r := &Request{Client: client}
+	r.setItems(merged)
+	r.ArgsHash = items[0].hash
+	return rs.addLocked(now, ttl, r)
+}
+
+func (rs *RequestStore) extraNames() []string {
+	if rs.extra == nil {
+		return nil
+	}
+	return rs.extra()
 }
 
 // OpenCall records a call that a grant covers but a human must approve (kindCall). bind identifies
 // the exact arguments: two calls with different arguments are two requests.
 func (rs *RequestStore) OpenCall(now time.Time, ttl time.Duration, client, tool, scope string, args any, bind string) (Request, bool) {
-	return rs.open(now, ttl, client, tool, scope, args, kindCall, bind)
-}
-
-func (rs *RequestStore) open(now time.Time, ttl time.Duration, client, tool, scope string, args any, kind, bind string) (Request, bool) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	rs.sweepLocked(now)
-	probe := Request{Client: client, Tool: tool, Scope: scope, bind: bind}
+	probe := Request{Kind: kindCall, Client: client, Tool: tool, Scope: scope, bind: bind}
 	if id, ok := rs.byKey[probe.key()]; ok {
 		r := rs.byID[id]
 		r.LastSeen = now // the expiry stays put: repeating a call must not keep a request open
 		rs.saveLocked()
 		return *r, true
 	}
-	if kind == "" {
-		rs.supersedeLocked(now, client, tool, scope)
+	text, hash, fits := callCardArgs(args, rs.extraNames())
+	if !fits {
+		return Request{}, false // never a cut call card; awaitCallApproval refuses first with its own reason
 	}
+	probe.Args, probe.ArgsHash = text, hash
+	return rs.addLocked(now, ttl, &probe)
+}
+
+// addLocked opens r unless a cap or the rate limit is in the way.
+func (rs *RequestStore) addLocked(now time.Time, ttl time.Duration, r *Request) (Request, bool) {
+	client := r.Client
 	perClient, total := 0, 0
 	for _, r := range rs.byID {
 		if r.State == reqOpen {
@@ -166,49 +235,20 @@ func (rs *RequestStore) open(now time.Time, ttl time.Duration, client, tool, sco
 	}
 	rs.made[client] = append(recent, now)
 
-	var extra []string
-	if rs.extra != nil {
-		extra = rs.extra()
-	}
-	text, hash := requestArgs(args, extra)
-	if kind == kindCall {
-		var fits bool
-		if text, hash, fits = callCardArgs(args, extra); !fits {
-			return Request{}, false // never a cut call card; awaitCallApproval refuses first with its own reason
-		}
-	}
-	r := &Request{ID: newRequestID(rs.byID), Kind: kind, Client: client, Tool: tool, Scope: scope, Args: text, ArgsHash: hash,
-		Created: now, Expires: now.Add(ttl), LastSeen: now, State: reqOpen, bind: bind}
+	r.ID, r.State = newRequestID(rs.byID), reqOpen
+	r.Created, r.Expires, r.LastSeen = now, now.Add(ttl), now
 	rs.byID[r.ID] = r
 	rs.byKey[r.key()] = r.ID
-	rs.emit("request", r, fmt.Sprintf("open %s: %s on %s", r.ID, tool, scope))
+	rs.emit("request", r, fmt.Sprintf("open %s: %s on %s", r.ID, r.Tool, r.Scope))
 	rs.saveLocked()
-	if rs.onNew != nil {
-		rs.onNew(*r)
-	}
+	rs.notifyLocked(now, r)
 	return *r, true
 }
 
-// supersedeLocked closes the client's open requests for this tool whose scopes the new request
-// asks for too: approving the new one would cover them, and leaving them open puts cards on the
-// operator's page that expire unanswered. A request with a scope the new one lacks stays open.
-func (rs *RequestStore) supersedeLocked(now time.Time, client, tool, scope string) {
-	want := map[string]bool{}
-	for _, sc := range strings.Fields(scope) {
-		want[sc] = true
-	}
-	for _, r := range rs.byID {
-		if r.State != reqOpen || r.Kind != "" || r.Client != client || r.Tool != tool {
-			continue
-		}
-		covered := true
-		for _, sc := range strings.Fields(r.Scope) {
-			covered = covered && want[sc]
-		}
-		if covered {
-			rs.closeLocked(r, reqExpired, "superseded", now)
-			rs.emit("expire", r, fmt.Sprintf("%s replaced by a request that asks for the same scopes and more", r.ID))
-		}
+func (rs *RequestStore) notifyLocked(now time.Time, r *Request) {
+	r.notified = now
+	if rs.onNew != nil {
+		rs.onNew(*r)
 	}
 }
 
@@ -235,17 +275,35 @@ func (rs *RequestStore) Decide(id string, allow bool, actor string, now time.Tim
 	return *r, nil
 }
 
-// Resolve marks an open request allowed because a grant now covers it (the CLI `allow`, or a
-// decision whose grant was written first). It is a no-op once the request is settled.
-func (rs *RequestStore) Resolve(id, actor string, now time.Time) {
+// Resolve takes what a grant now covers off an open card (the CLI `allow`, a chat answer, or a
+// decision whose grant was written first), and marks the card allowed when nothing is left. The
+// rest keeps waiting. It is a no-op once the request is settled.
+func (rs *RequestStore) Resolve(id, actor string, now time.Time, covered func(RequestItem) bool) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	rs.sweepLocked(now)
-	if r, ok := rs.byID[id]; ok && r.State == reqOpen {
+	r, ok := rs.byID[id]
+	if !ok || r.State != reqOpen {
+		return
+	}
+	var left []RequestItem
+	for _, it := range r.Items {
+		if !covered(it) {
+			left = append(left, it)
+		}
+	}
+	switch {
+	case len(left) == 0:
 		rs.closeLocked(r, reqAllowed, actor, now)
 		rs.emit("decide", r, fmt.Sprintf("%s allowed by %s", r.ID, actor))
-		rs.saveLocked()
+	case len(left) < len(r.Items):
+		r.setItems(left)
+		r.Rev++
+		rs.emit("decide", r, fmt.Sprintf("%s allowed in part by %s; the rest is still open", r.ID, actor))
+	default:
+		return
 	}
+	rs.saveLocked()
 }
 
 func (rs *RequestStore) Get(id string, now time.Time) (Request, bool) {
@@ -388,6 +446,9 @@ func (rs *RequestStore) adoptLocked(force bool) {
 	}
 	for _, d := range disk {
 		if r, ok := rs.byID[d.ID]; ok && r.State == reqOpen && d.State != reqOpen {
+			if len(d.Items) > 0 {
+				r.setItems(d.Items) // what was answered, not what was added since
+			}
 			rs.closeLocked(r, d.State, d.Decider, d.Decided)
 		}
 	}
@@ -544,31 +605,35 @@ type approval struct {
 	mfaDone bool   // the call's second factor was proven in the approval itself
 }
 
-// awaitApproval handles a call the policy refused: it opens (or reuses) a request, and with
-// request_wait set holds the call until a grant covers it, the request is denied, or the wait
-// ends. A hold takes an in-flight slot, so held calls cannot be used to pile up work.
-func (s *Server) awaitApproval(ctx context.Context, sess *mcp.ServerSession, answers mcp.InputResponseMap, client, tool string, scopes []string, reason, missing string, args any) approval {
+// awaitApproval handles a call the policy refused: it puts what the call lacks on the client's
+// card, and with request_wait set holds the call until a grant covers it, the request is denied, or
+// the wait ends. A hold takes an in-flight slot, so held calls cannot be used to pile up work.
+func (s *Server) awaitApproval(ctx context.Context, sess *mcp.ServerSession, answers mcp.InputResponseMap, client, tool string, scopes []string, reason, missing string, in, args any) approval {
 	deny := func(text string) approval { return approval{denial: text, code: codePolicyDenied} }
 	if missing == "" { // a rate limit: more access is not what the call lacks
 		return deny(reason)
 	}
 	cfg := s.cfg()
-	ttl := cfg.RequestTTL
-	req, ok := s.requests.Open(time.Now(), ttl, client, tool, missing, args)
+	item, refusal := newRequestItem(tool, missing, in, args, cfg.RedactExtra)
+	if refusal != "" {
+		return deny(refusal + "\n" + reason)
+	}
+	bind := callBind(tool, in)
+	req, ok := s.requests.OpenItems(time.Now(), cfg.RequestTTL, client, []RequestItem{item})
 	if !ok {
 		return deny(reason)
 	}
-	if blocks := chatBlocks(cfg, sess, req); blocks != nil {
+	if blocks := chatBlocks(cfg, sess, client, item); blocks != nil {
 		ans, answered := answers[chatInputKey].(*mcp.ElicitResult)
 		if !answered {
-			return approval{input: chatPrompt(req)}
+			return approval{input: chatPrompt(req, item)}
 		}
-		s.applyChatAnswer(req, blocks, ans)
+		s.applyChatAnswer(req, item, blocks, ans)
 		now := time.Now()
 		if got, ok := s.requests.Get(req.ID, now); ok && got.State == reqDenied {
 			return deny("denied by the operator: request " + req.ID + " was refused")
 		}
-		if p, _, _ := s.cfg().authorise(client, tool, scopes, now); p != nil {
+		if p, _, _ := s.cfg().authoriseCall(client, tool, scopes, bind, now); p != nil {
 			return approval{p: p, reqID: req.ID}
 		}
 		if ans.Action == "decline" {
@@ -603,12 +668,17 @@ func (s *Server) awaitApproval(ctx context.Context, sess *mcp.ServerSession, ans
 	defer tick.Stop()
 	for {
 		now := time.Now()
-		if got, ok := s.requests.Get(req.ID, now); ok && got.State == reqDenied {
+		got, known := s.requests.Get(req.ID, now) // before the policy: the grant is written first
+		if known && got.State == reqDenied {
 			return giveUp(deny("denied by the operator: request " + req.ID + " was refused"))
 		}
-		if p, _, _ := s.cfg().authorise(client, tool, scopes, now); p != nil {
-			s.requests.Resolve(req.ID, "policy", now)
+		cfg := s.cfg()
+		if p, _, _ := cfg.authoriseCall(client, tool, scopes, bind, now); p != nil {
+			s.requests.Resolve(req.ID, "policy", now, func(it RequestItem) bool { return cfg.coversItem(client, it, now) })
 			return approval{p: p, waited: now.Sub(started), reqID: req.ID, release: release}
+		}
+		if known && got.State == reqAllowed {
+			return giveUp(deny(fmt.Sprintf("denied by the operator: request %s was answered without %s on %s", req.ID, tool, item.label())))
 		}
 		select {
 		case <-ctx.Done():
@@ -626,6 +696,9 @@ func (s *Server) awaitApproval(ctx context.Context, sess *mcp.ServerSession, ans
 func requestHint(reason string, r Request, now time.Time) string {
 	mins := max(1, int((r.Expires.Sub(now)+time.Minute-1)/time.Minute))
 	hint := fmt.Sprintf("  approve: LuCI → Services → MCP Server (request %s, open %d min), then call again", r.ID, mins)
+	if r.Kind != kindCall {
+		hint += "\n  more calls to come? list them all with request_access now: they join this request and one answer covers them"
+	}
 	first, rest, found := strings.Cut(reason, "\n")
 	if !found {
 		return reason + "\n" + hint

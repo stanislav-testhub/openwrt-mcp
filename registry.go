@@ -13,6 +13,10 @@ const serverInstructions = `openwrt-mcp runs ON an OpenWrt router: 25.12 (apk) o
 Start with system_status. Prefer the specific tools over ubus_call/exec; use ubus_list to discover
 anything else. Every call is authorised by a standing policy and audited; a denial names the
 missing scope and the exact grant command, so relay it to the operator rather than working around it.
+One task, one approval: look around with the read tools first, settle the plan, then list every gated
+call of it (changes, checks, undo) in one request_access before making the first. Root calls (exec) are
+approved exactly as written, so finish the command line before asking. uci_confirm and uci_rollback of
+your own change need no approval.
 Configuration changes go through uci_apply: run it with dry_run first, then for real -- it arms an
 automatic rollback that you must uci_confirm after checking the router still works. Package changes
 (pkg_change) simulate unless commit=true. Anything that prints keys (wg_new_client, backups)
@@ -248,11 +252,11 @@ func (s *Server) newServerForClient(client string) *mcp.Server {
 	// ---- asking for several permissions at once
 
 	addTool(s, srv, client, "request_access",
-		"Ask for several grants at once, before the calls: opens one request per entry without waiting, so the "+
-			"operator answers all in one tap. Grants nothing itself.",
+		"Ask for everything a task needs in ONE request before its first gated call, so the operator answers "+
+			"once. Does not wait, grants nothing itself.",
 		annIdem, noScope[requestAccessIn],
 		func(ctx context.Context, in requestAccessIn) (string, string, error) {
-			return s.requestAccess(client, in, time.Now())
+			return s.requestAccess(ctx, client, in, time.Now())
 		})
 
 	return srv

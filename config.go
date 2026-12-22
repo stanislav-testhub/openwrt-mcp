@@ -112,9 +112,13 @@ func splitUCI(line string) ([]string, bool) {
 // ---------------------------------------------------------------- policies
 
 type Policy struct {
-	Client    string
-	Tools     []string
-	Scopes    []string // globs matched against a per-tool scope string
+	Client string
+	Tools  []string
+	Scopes []string // globs matched against a per-tool scope string
+	// Calls are the hashes of the exact calls this policy covers (cards.go), CallTexts what each is, for
+	// people. A policy with calls grants those and nothing by scope.
+	Calls     []string
+	CallTexts []string
 	MaxPerMin int
 	Expires   time.Time // zero == never expires
 	Enabled   bool
@@ -330,6 +334,13 @@ func policyFromSection(s uciSection) (*Policy, error) {
 	if len(p.Tools) == 0 {
 		return nil, fmt.Errorf("grants no tools")
 	}
+	var err error
+	if p.Calls, p.CallTexts, err = parseCallLines(s.Lists["calls"]); err != nil {
+		return nil, err
+	}
+	if len(p.Calls) > 0 && len(p.Scopes) > 0 {
+		return nil, fmt.Errorf("has both 'calls' and 'scopes': a policy holds one or the other")
+	}
 	if v, err := strconv.Atoi(s.Options["max_per_min"]); err == nil && v > 0 {
 		p.MaxPerMin = v
 	}
@@ -411,7 +422,7 @@ func (c *Config) authorise(client, tool string, scopes []string, now time.Time) 
 	var live [][]string
 	var livePol []*Policy
 	for _, p := range c.Policies {
-		if !p.Enabled || p.Client != client || !contains(p.Tools, tool) {
+		if !p.Enabled || p.Client != client || !contains(p.Tools, tool) || len(p.Calls) > 0 { // calls: authoriseCall
 			continue
 		}
 		if !p.Expires.IsZero() && now.After(p.Expires) {

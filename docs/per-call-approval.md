@@ -17,8 +17,8 @@ granted** is still stopped, shown to a human exactly as it will run, and runs on
 |---|---|---|
 | Trigger | no grant covers the call | a grant covers it, and the policy marks the tool or scope `approve` |
 | Answer | writes a grant (scope, duration) | writes nothing; a one-shot token for this call |
-| Bound to | client, tool, scope | client, tool, scope **and the hash of the canonical arguments** |
-| Lives | `request_ttl` (10 min), grant lasts hours | `approval_ttl` (default 5 min), used once |
+| Bound to | client, tool, scope; a root call is bound to its arguments too, for as long as the grant lasts | client, tool, scope **and the hash of the canonical arguments** |
+| Lives | `request_ttl` (1 h), grant lasts hours | `approval_ttl` (default 5 min), used once |
 
 ## Policy
 

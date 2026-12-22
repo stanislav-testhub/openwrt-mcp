@@ -7,8 +7,9 @@
 // something needs the owner: an open request, a rollback waiting for confirmation, or a Permit all
 // that is running. render() returns null otherwise, and LuCI hides an include that renders nothing.
 // It uses the same rpcd methods as Services -> MCP Server; the buttons need the write ACL, which
-// rpcd enforces. The page there has the full controls (breadth and duration); here Allow is the
-// narrowest breadth for the shortest time, and a root command can only be answered on the page.
+// rpcd enforces. The page there has the full controls (breadth and duration); here Allow is exactly
+// what was asked for the page's default time, and a list with a root command can only be allowed on
+// the page, where the command is written out.
 //
 // The request sentence and the badge are the page's (view/openwrt-mcp/status.js); an include is one
 // file with no shared module, so the few lines are repeated here. The tests pin both to the same words.
@@ -29,7 +30,7 @@ var E = function(tag, attrs, children) {
 var callStatus = rpc.declare({ object: 'openwrt-mcp', method: 'status', params: [ 'audit' ], expect: { '': {} } });
 var callTools = rpc.declare({ object: 'openwrt-mcp', method: 'tools', expect: { '': {} } });
 var callDecide = rpc.declare({ object: 'openwrt-mcp', method: 'decide',
-	params: [ 'id', 'decision', 'breadth', 'duration', 'confirm' ], expect: { '': {} } });
+	params: [ 'id', 'decision', 'breadth', 'duration', 'confirm', 'rev' ], expect: { '': {} } });
 var callEndPermitAll = rpc.declare({ object: 'openwrt-mcp', method: 'end_permit_all',
 	params: [ 'client' ], expect: { '': {} } });
 var callAccess = rpc.declare({ object: 'session', method: 'access',
@@ -116,10 +117,28 @@ function displayName(id) {
 }
 
 function isFullControl(r) {
+	if (r.items && r.items.length)
+		return r.items.some(function(i) { return i.root; });
 	return r.tool === 'exec' || (r.tool === 'ubus_call' && READONLY_UBUS.indexOf(r.scope) < 0);
 }
 
+// The areas of a request's scopes, all of them: the sentence must not name the network and leave out
+// the firewall. Empty when one is in no known area, so the general wording is used.
+function areasOf(scope) {
+	var names = [];
+	String(scope || '*').split(' ').forEach(function(s) {
+		var a = s.split('.')[0];
+		if (names.indexOf(a) < 0)
+			names.push(a);
+	});
+	return names.every(function(a) { return AREAS[a]; }) ? names.map(function(a) { return AREAS[a]; }) : [];
+}
+
 function requestAction(r) {
+	if (r.items && r.items.length > 1) {
+		var root = r.items.filter(function(i) { return i.root; }).length;
+		return root ? _('do %d things, %d of them as root').format(r.items.length, root) : _('do %d things').format(r.items.length);
+	}
 	var scope = r.scope || '*';
 	var radio = /^wireless\.radio(\d+)\.disabled$/.exec(scope);
 	if (r.tool === 'uci_apply' && radio) {
@@ -128,7 +147,7 @@ function requestAction(r) {
 			return (set[1] === '1' ? _('turn off Wi-Fi radio %s') : _('turn on Wi-Fi radio %s')).format(radio[1]);
 		return _('turn Wi-Fi radio %s on or off').format(radio[1]);
 	}
-	var area = AREAS[scope.split('.')[0]];
+	var area = areasOf(scope).join(_(' and the '));
 	if (r.tool === 'uci_apply' && area)
 		return _('change the %s').format(area);
 	if (r.tool === 'uci_get' && area)
@@ -163,7 +182,7 @@ function grantLines(st, tools, skip) {
 			g.never = g.never || !p.expires;
 			if (p.expires && (!g.latest || Date.parse(p.expires) > Date.parse(g.latest)))
 				g.latest = p.expires;
-			(p.scopes && p.scopes.length ? p.scopes : [ '*' ]).forEach(function(s) { if (g.scopes.indexOf(s) < 0) g.scopes.push(s); });
+			(p.scopes && p.scopes.length ? p.scopes : [ (p.calls || []).length ? 'call' : '*' ]).forEach(function(s) { if (g.scopes.indexOf(s) < 0) g.scopes.push(s); });
 		});
 	});
 	function riskOf(t, g) {
@@ -184,7 +203,7 @@ function grantLines(st, tools, skip) {
 				if (riskOf(t, g) !== risk)
 					return;
 				any = true;
-				var v = VERBS[t] || t;
+				var v = g.scopes.every(function(s) { return s === 'call'; }) ? _('run the exact root commands you allowed') : VERBS[t] || t;
 				if (names.indexOf(v) < 0)
 					names.push(v);
 				never = never || g.never;
@@ -242,14 +261,15 @@ return baseclass.extend({
 		}
 
 		// The line reports the outcome itself; the next poll drops it from the list.
-		var WORDS = { '15m': _('15 minutes'), '1h': _('1 hour'), '8h': _('8 hours') };
+		var WORDS = { '15m': _('15 minutes'), '1h': _('1 hour'), '4h': _('4 hours'), '8h': _('8 hours') };
+		var QUICK = '4h'; // as on the page: a task rarely fits an hour, and the grant is exact
 
 		function decide(r, line, decision, confirm, dur) {
 			var buttons = line.querySelectorAll ? line.querySelectorAll('button') : [];
 			buttons.forEach(function(b) { b.disabled = true; });
 			var once = r.kind === 'call'; // one call under a grant that already covers it: no breadth, no time
-			return callDecide(r.id, decision, once ? undefined : 'exact', once ? undefined : (dur || '15m'), confirm || false).then(check).then(function() {
-				line.replaceChildren(E('em', {}, decision !== 'allow' ? _('Denied.') : once ? _('Allowed once.') : _('Allowed for %s.').format(WORDS[dur || '15m'])));
+			return callDecide(r.id, decision, once ? undefined : 'exact', once ? undefined : (dur || QUICK), confirm || false, r.rev || 0).then(check).then(function() {
+				line.replaceChildren(E('em', {}, decision !== 'allow' ? _('Denied.') : once ? _('Allowed once.') : _('Allowed for %s.').format(WORDS[dur || QUICK])));
 			}).catch(function(e) {
 				buttons.forEach(function(b) { b.disabled = false; });
 				if (e.code === 'needs_confirm')
@@ -258,18 +278,39 @@ return baseclass.extend({
 			});
 		}
 
+		// A list is never allowed unread: the line says what is on it.
+		function listed(items) {
+			var seen = [];
+			items.forEach(function(i) {
+				var a = requestAction(i);
+				if (seen.indexOf(a) < 0)
+					seen.push(a);
+			});
+			return seen.join(', ');
+		}
+
+		// The strongest risk on the list.
+		function riskOfRequest(r) {
+			if (isFullControl(r))
+				return 'full';
+			var risks = (r.items && r.items.length ? r.items : [ r ]).map(function(i) {
+				return RISK_OF_BADGE[(data.tools[i.tool] || {}).badge] || 'change';
+			});
+			return risks.indexOf('change') >= 0 ? 'change' : risks[0];
+		}
+
 		function requestLine(r) {
-			var tool = data.tools[r.tool] || {};
 			var full = isFullControl(r);
-			var risk = full ? 'full' : (RISK_OF_BADGE[tool.badge] || 'change');
+			var risk = riskOfRequest(r);
 			var line = E('div', { 'class': 'mcp-wrow', 'data-request': r.id });
 			line.appendChild(E('span', { 'class': 'mcp-wtext' }, [
 				E('strong', {}, _('%s wants to %s').format(displayName(r.client), requestAction(r))), ' ',
-				E('span', { 'class': 'mcp-risk mcp-risk-' + risk }, RISK[risk]) ]));
+				E('span', { 'class': 'mcp-risk mcp-risk-' + risk }, RISK[risk]) ]
+				.concat(r.items && r.items.length > 1 ? [ E('div', { 'data-items': r.id }, listed(r.items)) ] : [])));
 			if (data.writable) {
 				if (!full)
 					line.appendChild(E('button', { 'class': 'cbi-button cbi-button-action', 'type': 'button', 'data-act': 'allow',
-						'click': function() { decide(r, line, 'allow'); } }, r.kind === 'call' ? _('Allow this call') : _('Allow for 15 minutes')));
+						'click': function() { decide(r, line, 'allow'); } }, r.kind === 'call' ? _('Allow this call') : _('Allow for %s').format(WORDS[QUICK])));
 				line.appendChild(E('button', { 'class': 'cbi-button cbi-button-negative' + (full ? '' : ' mcp-sep'), 'type': 'button', 'data-act': 'deny',
 					'click': function() { decide(r, line, 'deny'); } }, _('Deny')));
 			}

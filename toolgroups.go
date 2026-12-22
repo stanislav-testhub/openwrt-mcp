@@ -151,6 +151,9 @@ func rowFor(t *mcp.Tool) toolRow {
 	case "wg_new_client":
 		r.Notes = append(r.Notes, "keys")
 	}
+	if settlesOwnApply[t.Name] {
+		r.Ungated = true // for the client's own change, the only one it can settle
+	}
 	if r.Ungated {
 		r.Why = "needs no grant"
 	}

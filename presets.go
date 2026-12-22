@@ -16,6 +16,7 @@ import (
 type presetPolicy struct {
 	tools  []string
 	scopes []string
+	calls  []string // callLine of each exact call; a block has scopes or calls, not both
 }
 
 // readonlyUbus lists ubus methods that only read. It is an allow-list of object.method

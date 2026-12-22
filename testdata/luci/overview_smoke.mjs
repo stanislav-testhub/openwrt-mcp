@@ -108,7 +108,7 @@ fresh();
 	assert.match(t, /A change to wireless, firewall by Claude Code is waiting for confirmation\. It undoes itself in \d+ s\./);
 }
 
-// 4. one request says "1 request", and Allow is the narrowest breadth for the shortest time
+// 4. one request says "1 request", and Allow is exactly what was asked, for the page's default time
 fresh();
 {
 	state.st.requests = state.st.requests.slice(0, 1);
@@ -118,8 +118,8 @@ fresh();
 	assert.match(byAct(c, 'allow')[0].attrs.class, /cbi-button-action/);
 	byAct(c, 'allow')[0].listeners.click();
 	await flush();
-	assert.deepEqual(calls, [ [ 'aaaa1111', 'allow', 'exact', '15m', false ] ]);
-	assert.match(text(c), /Allowed for 15 minutes/);
+	assert.deepEqual(calls, [ [ 'aaaa1111', 'allow', 'exact', '4h', false, 0 ] ]);
+	assert.match(text(c), /Allowed for 4 hours/);
 	assert.equal(byAct(c, 'allow').length, 0, 'the buttons are gone once answered');
 }
 
@@ -131,7 +131,7 @@ fresh();
 	assert.match(deny.attrs.class, /cbi-button-negative mcp-sep/);
 	deny.listeners.click();
 	await flush();
-	assert.deepEqual(calls, [ [ 'aaaa1111', 'deny', 'exact', '15m', false ] ]);
+	assert.deepEqual(calls, [ [ 'aaaa1111', 'deny', 'exact', '4h', false, 0 ] ]);
 	assert.match(text(card(root, 'aaaa1111')), /Denied/);
 }
 
@@ -269,12 +269,54 @@ fresh();
 	const root = await draw();
 	const c = card(root, 'call0001');
 	assert.match(text(c), /Allow this call/);
-	assert.doesNotMatch(text(c), /15 minutes/, 'a call is not allowed for a time');
+	assert.doesNotMatch(text(c), /4 hours/, 'a call is not allowed for a time');
 	byAct(c, 'allow')[0].listeners.click();
 	await flush();
-	assert.deepEqual(calls, [ [ 'call0001', 'allow', undefined, undefined, false ] ]);
+	assert.deepEqual(calls, [ [ 'call0001', 'allow', undefined, undefined, false, 0 ] ]);
 	assert.match(text(c), /Allowed once/);
 	assert.equal(byAct(card(root, 'call0002'), 'allow').length, 0, 'a root command is allowed on the page, where its arguments are shown');
+}
+
+// 18. a list is one line with one answer: it says what is on it and sends the list it showed (rev)
+fresh();
+{
+	const item = (tool, scope, root) => ({ tool, scope, args: '', root: !!root });
+	const list = (id, rev, items) => ({ id, client: 'claude-code', tool: items[0].tool, scope: items[0].scope, rev, items, state: 'open', created: iso(-5e3), expires: iso(500e3) });
+	state.st.requests = [ list('list0001', 2, [ item('uci_apply', 'wireless.radio1.disabled'), item('pkg_change', 'tcpdump'), item('pkg_change', 'mtr') ]),
+		list('list0002', 0, [ item('uci_apply', 'network.wg0 firewall.wg_in'), item('exec', 'sh', true) ]) ];
+	const root = await draw();
+	const c = card(root, 'list0001');
+	assert.match(text(c), /Claude Code wants to do 3 things Changes things/);
+	assert.match(text(c), /Wi-Fi radio 1.*, install or remove software/, 'the line says what is on the list');
+	byAct(c, 'allow')[0].listeners.click();
+	await flush();
+	assert.deepEqual(calls, [ [ 'list0001', 'allow', 'exact', '4h', false, 2 ] ]);
+	const c2 = card(root, 'list0002');
+	assert.match(text(c2), /do 2 things, 1 of them as root Full control/);
+	assert.match(text(c2), /change the network settings and the firewall settings, run a command as root/);
+	assert.equal(byAct(c2, 'allow').length, 0, 'a list with a root command is allowed on the page, where the command is written out');
+	assert.equal(byAct(c2, 'deny').length, 1);
+}
+
+// 19. a list that grew after it was drawn is not allowed: the daemon's refusal is shown
+fresh();
+{
+	decideReply = () => ({ error: 'request aaaa1111 has changed since it was shown', code: 'changed' });
+	const c = card(await draw(), 'aaaa1111');
+	byAct(c, 'allow')[0].listeners.click();
+	await flush();
+	assert.match(notes[0], /has changed since it was shown/);
+	assert.equal(modals.length, 0, 'it is not a confirmation to click through');
+}
+
+// 20. a grant of exact root commands is not shown as any command
+fresh();
+{
+	state.st.requests = [];
+	state.st.policies = [ { client: 'claude-code', tools: [ 'exec' ], scopes: [], calls: [ 'reload_config' ], expires: iso(3600e3), enabled: true, expired: false } ];
+	const t = text(await draw());
+	assert.match(t, /Full control run the exact root commands you allowed/);
+	assert.doesNotMatch(t, /run a command as root/);
 }
 
 // 17. text an agent chose is never markup (audit 6.7: LuCI puts a lone string child in with innerHTML):
@@ -287,6 +329,8 @@ fresh();
 			state: 'open', created: iso(-5e3), expires: iso(500e3) },
 		{ id: 'dddd4444', client: 'claude-code', tool: 'uci_apply', scope: P + 'GRANT', args: P + 'GRANTARGS',
 			state: 'open', created: iso(-9e3), expires: iso(500e3) },
+		{ id: 'list0003', client: 'claude-code', tool: P + 'TOOL', scope: P, state: 'open', created: iso(-3e3), expires: iso(500e3),
+			items: [ { tool: P + 'TOOL', scope: P, args: P }, { tool: 'exec', scope: P, args: P, root: true } ] },
 	];
 	decideReply = p => p[4] ? { id: p[0], state: 'allowed' } : { error: 'this grant lets claude-code run ' + P + 'ERR', code: 'needs_confirm' };
 	const root = await draw();
