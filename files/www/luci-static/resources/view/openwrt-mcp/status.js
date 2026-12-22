@@ -172,7 +172,10 @@ var ABILITY_GROUPS = [
 // The tools the Operator preset adds to Look only (presets.go). The registry flags what Look only
 // holds (`readonly`); the extra tools are named here.
 var OPERATOR_EXTRA = [ 'uci_apply', 'uci_confirm', 'uci_rollback', 'service_control', 'pkg_change', 'pkg_config_resolve',
-	'wg_new_client', 'wg_remove_client' ];
+	'wg_new_client', 'wg_remove_client', 'client_access' ];
+
+// The tools the everyday preset (@routine) adds to Look only, each limited to small changes.
+var ROUTINE_EXTRA = [ 'uci_apply', 'uci_confirm', 'uci_rollback', 'service_control', 'client_access' ];
 
 var UNGATED = { ubus_list: true, mfa_unlock: true };
 
@@ -234,22 +237,32 @@ function bundleFor(tool, scope) {
 
 // {names, custom}: the bundle names for a list of scopes, and the scopes with no plain name.
 function describeScopes(tool, scopes) {
-	var names = [], custom = [];
+	var names = [], custom = [], only = {}, order = [];
 	(scopes && scopes.length ? scopes : [ '*' ]).forEach(function(s) {
-		var b = bundleFor(tool, s);
+		var b = bundleFor(tool, s), area = s.split('.')[0], rest = s.slice(area.length + 1);
 		if (!b)
 			custom.push(s);
+		else if (b === AREAS[area] && rest && rest !== '*') {
+			// Part of an area: naming the area alone would read as all of it, passwords included.
+			if (!only[area])
+				order.push(area);
+			(only[area] = only[area] || []).push(rest === '+' ? _('entries') : rest.replace(/^\*\./, ''));
+		}
 		else if (names.indexOf(b.name) < 0)
 			names.push(b.name);
+	});
+	order.forEach(function(a) {
+		if (names.indexOf(AREAS[a].name) < 0)
+			names.push(_('%s, only: %s').format(AREAS[a].name, only[a].join(' ')));
 	});
 	return { names: names, custom: custom };
 }
 
 function limitNodes(tool, scopes) {
 	var d = describeScopes(tool, scopes);
-	var out = [ d.names.join(', ') ];
+	var out = [ d.names.join('; ') ];
 	if (d.custom.length)
-		out = out.filter(Boolean).concat([ _('Custom limit') + ' ', E('code', {}, d.custom.join(' ')) ]);
+		out = out.filter(Boolean).concat([ (d.names.length ? '; ' : '') + _('Custom limit') + ' ', E('code', {}, d.custom.join(' ')) ]);
 	return out.filter(Boolean);
 }
 
@@ -1146,12 +1159,14 @@ return view.extend({
 			return out;
 		}
 
-		// Which of the three big choices the current grants amount to, by the set of tools alone.
+		// Which of the big choices the current grants amount to: by the set of tools, and for the everyday
+		// one also by its limits, since the same tools without limits are far more than small changes.
 		function presetTools(choice) {
 			var look = Object.keys(byName).filter(function(t) { return byName[t].readonly && !isUngated(t); });
 			if (choice === 'look')
 				return look;
-			return choice === 'change' ? look.concat(OPERATOR_EXTRA.filter(function(t) { return byName[t]; })) : [];
+			var extra = { small: ROUTINE_EXTRA, change: OPERATOR_EXTRA }[choice];
+			return extra ? look.concat(extra.filter(function(t) { return byName[t] && !isUngated(t); })) : [];
 		}
 
 		function currentChoice(client) {
@@ -1160,6 +1175,11 @@ return view.extend({
 				return 'nothing';
 			if (g === presetTools('look').sort().join(','))
 				return 'look';
+			if (g === presetTools('small').sort().join(',') && [ 'uci_apply', 'service_control' ].every(function(t) {
+				var m = mergedGrant(client, t);
+				return !m || m.scopes.indexOf('*') < 0;
+			}))
+				return 'small';
 			if (g === presetTools('change').sort().join(','))
 				return 'change';
 			return null;
@@ -1169,6 +1189,17 @@ return view.extend({
 		// a hand edit changes one and the preset no longer describes the page.
 		function gatedTools(a) {
 			return a.tools.filter(function(t) { return !isUngated(t); });
+		}
+
+		// The everyday level is meant to stay; a wider one must not inherit "until I remove it".
+		function durationFor(choice) {
+			if (choice === 'small' && ui_.duration !== 'never') {
+				ui_.durationBefore = ui_.duration;
+				ui_.duration = 'never';
+			} else if (choice !== 'small' && ui_.durationBefore) {
+				ui_.duration = ui_.durationBefore;
+				ui_.durationBefore = null;
+			}
 		}
 
 		function presetDraft(client, choice) {
@@ -1211,6 +1242,14 @@ return view.extend({
 		function applyDraft(client, d, confirm) {
 			if (!d.manual && d.preset)
 				return applyChoice(client, d.preset, ui_.duration);
+			// A hand edit on top of a picked level: the level first, with its own limits, then the edits.
+			// Granting its tools one by one would drop the limits and allow everything they can do.
+			if (d.preset) {
+				var level = d.preset;
+				return run(choiceSteps(client, level, ui_.duration), function() { d.preset = null; }).then(function() {
+					return d.preset === null ? applyDraft(client, d, confirm) : null;
+				});
+			}
 			var steps = [];
 			groups.forEach(function(g) {
 				g.items.forEach(function(a) {
@@ -1241,15 +1280,20 @@ return view.extend({
 
 		// "Look only" and "Look and change" replace what the assistant had, so a smaller choice really
 		// takes the extra abilities away; a preset on its own would only add.
-		function applyChoice(client, choice, duration) {
+		var PRESET_OF = { look: 'readonly', small: 'routine', change: 'operator' };
+		function choiceSteps(client, choice, duration) {
 			var steps = [];
 			if (clientPolicies(client).length)
 				steps.push(function() { return callRevoke(client, null, true); });
 			if (choice !== 'nothing')
-				steps.push(function() { return callGrantPreset(client, choice === 'look' ? 'readonly' : 'operator', duration); });
-			return run(steps.reduce(function(p, f) {
+				steps.push(function() { return callGrantPreset(client, PRESET_OF[choice], duration); });
+			return steps.reduce(function(p, f) {
 				return p.then(function() { return f().then(check); });
-			}, Promise.resolve()), function() { ui_.draft = null; ui_.choice = null; });
+			}, Promise.resolve());
+		}
+
+		function applyChoice(client, choice, duration) {
+			return run(choiceSteps(client, choice, duration), function() { ui_.draft = null; ui_.choice = null; });
 		}
 
 		// Ticking a switch only changes the draft; the root command asks first, and a cancel leaves the box unticked.
@@ -1462,19 +1506,22 @@ return view.extend({
 			var cur = currentChoice(client);
 			if (ui_.draft && ui_.draft.client !== client)
 				ui_.draft = null;
-			if (ui_.choice === null && !ui_.draft)
+			if (ui_.choice === null && !ui_.draft) {
 				ui_.choice = cur;
+				durationFor(cur);
+			}
 			var pa = permitAllOf(client);
 			var choices = [
 				[ 'look', _('Look only'), _('Read status, logs, connected devices and firewall rules. Changes nothing.') ],
+				[ 'small', _('Look and small changes'), _('Everything above, plus small changes without asking: fixed addresses, Wi-Fi on, off and channel, restarting a service, pausing one device. Anything bigger sends you a request.') ],
 				[ 'change', _('Look and change'), _('Everything above, plus change settings, services, software and VPN. Settings changes undo themselves if the router stops responding.') ],
 				[ 'nothing', _('Nothing'), _('Removes every permission. %s can still connect, but can only ask.').format(name) ]
 			];
-			var dur = selectOf(DURATIONS, ui_.duration, function(v) { ui_.duration = v; showConsequence(); }, { 'id': 'mcp-duration' });
+			var dur = selectOf(DURATIONS, ui_.duration, function(v) { ui_.duration = v; ui_.durationBefore = null; showConsequence(); }, { 'id': 'mcp-duration' });
 			var conseq = E('p', { 'class': 'mcp-line', 'role': 'status' }, '');
 			var apply = btn('action', 'apply', _('Apply'), function() { return ui_.draft ? applyDraft(client, ui_.draft) : applyChoice(client, ui_.choice, ui_.duration); });
 			function showConsequence() {
-				var word = { look: _('look'), change: _('look and change') }[ui_.choice];
+				var word = { look: _('look'), small: _('look and make small changes'), change: _('look and change') }[ui_.choice];
 				var hand = ui_.draft && ui_.draft.manual;
 				dur.disabled = ui_.choice === 'nothing' || (!ui_.choice && !hand);
 				apply.disabled = (!ui_.draft && !ui_.choice) || !!pa;
@@ -1496,7 +1543,12 @@ return view.extend({
 					radio.disabled = true;
 				var lab = E('label', { 'class': 'mcp-choice' + (ui_.choice === c[0] ? ' mcp-choice-on' : '') }, [
 					radio, ' ', E('strong', {}, c[1]), E('p', {}, c[2]) ]);
-				radio.addEventListener('change', function() { ui_.choice = c[0]; ui_.draft = presetDraft(client, c[0]); drawPermissions(); });
+				radio.addEventListener('change', function() {
+					durationFor(c[0]);
+					ui_.choice = c[0];
+					ui_.draft = presetDraft(client, c[0]);
+					drawPermissions();
+				});
 				return lab;
 			});
 			nodes.push(E('div', { 'class': 'cbi-section' }, [
@@ -1717,8 +1769,8 @@ return view.extend({
 				'placeholder': _('client name') });
 			var key = E('textarea', { 'class': 'cbi-input-textarea', 'rows': 3, 'cols': 60, 'id': 'openwrt-mcp-pair-key',
 				'placeholder': 'ssh-ed25519 AAAA...' });
-			var preset = selectOf([ [ 'readonly', _('Look only') ], [ 'operator', _('Look and change') ], [ 'none', _('Nothing yet') ] ], 'readonly', null, { 'id': 'mcp-pair-preset' });
-			var dur = selectOf(DURATIONS.concat([ [ '7d', _('7 days') ] ]), '7d', null, { 'id': 'mcp-pair-dur' });
+			var preset = selectOf([ [ 'routine', _('Look and small changes') ], [ 'readonly', _('Look only') ], [ 'operator', _('Look and change') ], [ 'none', _('Nothing yet') ] ], 'routine', null, { 'id': 'mcp-pair-preset' });
+			var dur = selectOf(DURATIONS.concat([ [ '7d', _('7 days') ] ]), 'never', null, { 'id': 'mcp-pair-dur' });
 			panes.clients.replaceChildren(section(_('Clients'), '', [
 				notice('warning', _(pair.harm || '')),
 				E('div', { 'class': 'cbi-section-descr' }, _('Paste the public key that “openwrt-mcp connect” prints. It is added to this router with the same locked-down line as “openwrt-mcp authorize-key”: the key can run the MCP bridge and nothing else.')),

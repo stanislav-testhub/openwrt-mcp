@@ -161,7 +161,7 @@ func TestConnectMakesTheKeyAndPrintsThePlanWithoutTouchingTheClient(t *testing.T
 		"Made the key " + key,
 		// The comment in the .pub is free text and must not reach the command the operator pastes.
 		"openwrt-mcp authorize-key claude-code '" + fakePub + "'",
-		"openwrt-mcp allow claude-code @readonly 30d",
+		"small changes (@routine)",
 		"ssh -p 22 root@192.0.2.1",
 		`"mcpServers"`, `"command": "ssh"`,
 		"connect doctor --host 192.0.2.1",

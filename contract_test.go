@@ -533,7 +533,7 @@ func TestPresetsNestAndKeepTheDangerousToolsOut(t *testing.T) {
 		}
 		return out
 	}
-	ro, op := grants("readonly"), grants("operator")
+	ro, op, rt := grants("readonly"), grants("operator"), grants("routine")
 	for tool, scopes := range ro {
 		for s := range scopes {
 			if !op[tool][s] {
@@ -541,7 +541,22 @@ func TestPresetsNestAndKeepTheDangerousToolsOut(t *testing.T) {
 			}
 		}
 	}
-	for _, p := range []map[string]map[string]bool{ro, op} {
+	// The everyday level sits between them: all of @readonly, and nothing @operator does not cover.
+	for tool, scopes := range ro {
+		for s := range scopes {
+			if !rt[tool][s] {
+				t.Errorf("@routine lacks what @readonly grants: %s on %q", tool, s)
+			}
+		}
+	}
+	for tool, scopes := range rt {
+		for s := range scopes {
+			if !op[tool][s] && !op[tool]["*"] {
+				t.Errorf("@routine grants what @operator does not: %s on %q", tool, s)
+			}
+		}
+	}
+	for _, p := range []map[string]map[string]bool{ro, op, rt} {
 		for _, never := range []string{"exec", "mfa_unlock"} {
 			if _, ok := p[never]; ok {
 				t.Errorf("a preset grants %s", never)

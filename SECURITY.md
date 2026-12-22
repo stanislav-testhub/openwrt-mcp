@@ -53,7 +53,8 @@ current release; the CHANGELOG says when each control arrived.
 
 Deny by default. A policy names a client, tools, scope globs, a calls-per-minute ceiling and an
 expiry. Grants are written by the operator, on the command line or from LuCI (below); no tool an agent
-calls writes one. Every committing tool refuses to run on top of someone
+calls writes one. Connecting a client (`authorize-key`, `pair`, the LuCI *Clients* tab) is such an act: a client with
+no policy yet starts with `@routine`, without an end date, unless you pass `--no-grant` or pick another level. Every committing tool refuses to run on top of someone
 else's uncommitted edit, and `uci_apply` arms a rollback timer whose snapshot is on flash.
 
 **The deny floor.** Approval from LuCI means a grant can be written without a shell, so the rule is stated
@@ -111,6 +112,11 @@ grant whose last part names it (`ttyd.*.command`): `dhcp.*`, `*` and `@operator`
 Limits you must accept:
 
 
+- **`@routine` runs without asking, so an agent misled by text it read can use it.** It cannot open a port, change who
+  gets on the network, install anything or run a program. It can be a nuisance: remove a DHCP section, switch a radio
+  off, restart a service (which also starts one that was stopped), block a device, or point a name at an address with a
+  host or domain entry. A settings change is undone if nobody confirms it, but the agent is the one that confirms;
+  the history keeps the version from before. Use `@readonly` where that is too much.
 - **`exec` is a root shell by design,** and so is `ubus_call` on a broad object. Grant them for a
   working session, not for good. `@operator` includes writes to `dropbear` and `uhttpd` (not the
   options above that name a program), and `pkg_change`: a package from the configured feeds runs its

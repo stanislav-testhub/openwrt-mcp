@@ -25,7 +25,7 @@ cross-compiles every supported architecture.
 - **Every new tool** needs a scope that a policy can grant narrowly, an annotation
   (`annRead`, `annIdem`, `annDest`, `annDestIdem` or `annWrite`), a title in `toolTitles`
   (and an entry in `openWorldTools` if it can reach past the router), a place in the
-  `@readonly` or `@operator` preset (or a reason it is in neither), a row in the README tool
+  `@readonly`, `@routine` or `@operator` preset (or a reason it is in none), a row in the README tool
   table and tests against `fakeRouter`. Keep its description to what a model needs to call it
   (the refusal already prints the scope to grant), and stay inside the budget that
   `TestCatalogueStaysWithinBudget` pins; raising it needs a reason in the commit.

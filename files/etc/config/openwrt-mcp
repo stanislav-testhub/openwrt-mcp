@@ -50,12 +50,14 @@ config server
 	# option chat_approve '0'
 	# list chat_approve_client 'claude-code'
 
-# No policies by default: every gated tool is denied until you grant it.
+# Nothing is allowed until a client is connected. `authorize-key` and `pair` give a new client @routine: it
+# reads, and makes small changes without asking (--no-grant: nothing). Everything else is denied and asked for.
 # ubus_list and mfa_unlock are the exceptions -- introspection and the second factor itself -- and
 # uci_confirm and uci_rollback of the client's own change.
 #
 # Grant with a preset:
 #   openwrt-mcp allow claude-code @readonly 30d
+#   openwrt-mcp allow claude-code @routine never
 #   openwrt-mcp allow claude-code @operator 7d
 # or tool by tool:
 #   openwrt-mcp allow claude-code uci_apply 'dhcp.* wireless.*.disabled' 30d

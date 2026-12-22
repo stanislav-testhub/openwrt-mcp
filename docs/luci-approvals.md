@@ -157,7 +157,7 @@ Logic stays in Go, shared with the CLI and tested there.
 | `decide` `{id, decision, breadth, duration, confirm, rev, skip_root}` | write | claims the request; on `allow` writes the grant. `confirm` is needed for root calls, `rev` for a list |
 | `revoke` `{client, index \| all}` | write | removes grant blocks (narrows only) |
 | `revoke_tools` `{client, tools}` | write | takes single tools out of the client's blocks, keeping each block's scopes and expiry (a preset writes one block for many abilities; the page's per-ability switch needs this). Narrows only |
-| `grant_preset` `{client, preset, duration}` | write | `@readonly`, `@operator` |
+| `grant_preset` `{client, preset, duration}` | write | `@readonly`, `@routine`, `@operator` |
 | `permit_all` `{client, duration, confirm}` | write | see 8.6 |
 | `end_permit_all` `{client}` | write | removes the `@all` blocks |
 | `pair` `{client, pubkey, preset}` | write | optional, 8.7 |
@@ -188,7 +188,7 @@ Open question: whether rpcd passes the LuCI user name to an exec plugin. If it d
 | Tab | Holds |
 |---|---|
 | Overview | daemon state and version, transports, clients (SSH keys from `authorized_keys`, HTTP tokens, last seen from the audit log) |
-| Permissions | per client: preset buttons (Read-only, Operator), then tools in groups, then a red **Permit all** section last |
+| Permissions | per client: preset buttons (Look only, Look and small changes, Look and change), then tools in groups, then a red **Permit all** section last |
 | Activity | the audit log with client, tool and outcome filters and a text search |
 | Settings | request wait and TTL; optional channels, each with its harm notice; MFA state (read only: enrolment stays on the CLI) |
 | Clients | pairing (8.7, hidden unless enabled) |
@@ -258,7 +258,7 @@ and how it can harm you.
 | Channel | What it does | Why it is off by default |
 |---|---|---|
 | **Push hook** (8.8) | Each new request fires the ubus event `openwrt-mcp.request` and runs executables in `/etc/openwrt-mcp/hooks.d/` with the request as JSON on stdin (fields from the table above, already redacted). Users wire Telegram, ntfy or Home Assistant. | Request details (client, tool, scope, redacted arguments) leave the router for a third-party service. A hook runs as root: a broken or hostile hook script is a root process. Approving from a notification is not part of this; the notification links to LuCI. |
-| **Pair from LuCI** (8.7) | *Clients* tab: paste the public key that `openwrt-mcp connect` prints, name the client, pick a starting preset (default Read-only). Writes the same forced-command line as `authorize-key`. | Anyone who can log in to LuCI can add a key that reaches the router over SSH. The key is limited to the MCP bridge, but its grants are whatever you give it. |
+| **Pair from LuCI** (8.7) | *Clients* tab: paste the public key that `openwrt-mcp connect` prints, name the client, pick a starting preset (default Look and small changes). Writes the same forced-command line as `authorize-key`. | Anyone who can log in to LuCI can add a key that reaches the router over SSH. The key is limited to the MCP bridge, but its grants are whatever you give it. |
 | **Approve in chat** (8.9) | Optional per-client list (`chat_approve_client`); empty means every client that negotiates elicitation. The held call is answered in the client's own prompt ("Allow uci_apply on wireless.default_radio1.disabled for 1 hour?"): exact scope only, 15 minutes, 1 hour or 8 hours, never a root-shell tool. | A *decline* in chat refuses that call but leaves the request open in LuCI (a client may decline without showing the prompt). The client relays your answer. A client, an extension or an agent that auto-answers prompts would grant itself. Use it only with clients you trust to show the prompt to you. Never offered for *Permit all* or for root-shell tools. Shares the request record with per-call approval (6.1). |
 
 ## Build order and done-when

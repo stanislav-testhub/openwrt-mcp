@@ -37,12 +37,56 @@ var readonlyUbus = []string{
 // people's traffic): those two need a grant that names them.
 var netDiagRoutine = []string{"ping*", "traceroute*", "nslookup*", "route*", "rule*", "neigh*", "wifi_survey*", "traffic*", "usage*", "dns_path*", "path*"}
 
+// routineUCI are the settings the everyday level may change: address reservations, radio tuning, the
+// router's name and clock, roaming, shaping rates, and the probes that check a change. Options are named
+// one by one where the config also holds something that matters (dnsmasq's servers, Wi-Fi keys, the
+// script sqm runs).
+var routineUCI = []string{
+	"dhcp.+", "dhcp.*.name", "dhcp.*.ip", "dhcp.*.mac", "dhcp.*.hostid", "dhcp.*.duid", "dhcp.*.leasetime", "dhcp.*.tag",
+	"wireless.*.disabled", "wireless.*.channel", "wireless.*.htmode", "wireless.*.txpower",
+	"system.*.hostname", "system.*.description", "system.*.notes", "system.*.zonename", "system.*.timezone",
+	"usteer.*",
+	"sqm.*.enabled", "sqm.*.download", "sqm.*.upload",
+	"probe.ping.*", "probe.resolve.*",
+}
+
+// startingPreset is what a client gets when it is connected, until the owner chooses otherwise.
+const startingPreset = "routine"
+
+// grantStarting gives a client that has no policy at all the starting preset, without an end date. A
+// client the owner has granted anything, even something expired, is left as it is.
+func grantStarting(configPath, client string) (bool, error) {
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		return false, err
+	}
+	if slices.ContainsFunc(cfg.Policies, func(p *Policy) bool { return p.Client == client }) {
+		return false, nil
+	}
+	return true, appendPolicies(configPath, client, presets[startingPreset], "never")
+}
+
 var presets = map[string][]presetPolicy{
 	// Reads everything useful, changes nothing. uci_get '*' includes secrets (Wi-Fi keys), as
 	// any config read on OpenWrt does.
 	"readonly": {
 		{tools: []string{"system_status", "logread", "network_clients", "firewall_show", "service_list",
 			"pkg_query", "pkg_config_diff", "wg_list_clients", "uci_get"}, scopes: []string{"*"}},
+		{tools: []string{"ubus_call"}, scopes: readonlyUbus},
+		{tools: []string{"net_diag"}, scopes: netDiagRoutine},
+		{tools: []string{"sysupgrade"}, scopes: []string{"list", "test", "check", "plan"}},
+	},
+	// readonly plus small changes that are easy to undo: what a newly connected client starts with
+	// (grantStarting). An allow-list, so a config or an option nobody thought of asks first. Left out on
+	// purpose, and so asked for: anything that opens the network or changes who gets in (firewall, network,
+	// Wi-Fi keys and names, SSH, VPN), DNS and DHCP server settings, software, and every root shell.
+	"routine": {
+		{tools: []string{"system_status", "logread", "network_clients", "firewall_show", "service_list",
+			"pkg_query", "pkg_config_diff", "wg_list_clients", "uci_get", "uci_confirm", "uci_rollback"}, scopes: []string{"*"}},
+		{tools: []string{"uci_apply"}, scopes: routineUCI},
+		// restart and reload only: start and enable can open a port, stop and disable can close the house.
+		{tools: []string{"service_control"}, scopes: append([]string{"*.restart", "*.reload"}, routineVerbScopes()...)},
+		{tools: []string{"client_access"}, scopes: []string{"client.*"}},
 		{tools: []string{"ubus_call"}, scopes: readonlyUbus},
 		{tools: []string{"net_diag"}, scopes: netDiagRoutine},
 		{tools: []string{"sysupgrade"}, scopes: []string{"list", "test", "check", "plan"}},
@@ -72,7 +116,7 @@ func expandPreset(tools string) ([]presetPolicy, error) {
 	}
 	p, ok := presets[strings.TrimPrefix(tools, "@")]
 	if !ok {
-		return nil, fmt.Errorf("unknown preset %q (have @readonly, @operator)", tools)
+		return nil, fmt.Errorf("unknown preset %q (have @readonly, @routine, @operator)", tools)
 	}
 	return p, nil
 }

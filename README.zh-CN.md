@@ -84,7 +84,7 @@ Claude Code(或任何 MCP 客户端)可以查看并修改路由器 -- 受默认�
 | 防火墙 | -- | `firewall_show`:nft 规则集、`fw4 print`、`fw4 check` |
 | 服务 | -- | 通过 rpcd `rc` 的 `service_list` / `service_control` |
 | 范围通配符 | `[0]` 曾是字符类 | 方括号按字面处理:`firewall.@rule[3].*` 就是字面意思 |
-| 预设 | -- | `openwrt-mcp allow <client> @readonly|@operator <dur>` |
+| 预设 | -- | `openwrt-mcp allow <client> @readonly|@routine|@operator <dur>` |
 
 ---
 
@@ -303,13 +303,16 @@ ssh -T root@192.168.1.1 -- --read-only call uci_get '{"config":"network"}'   # �
 ```sh
 ssh-keygen -t ed25519 -N '' -f ~/.ssh/openwrt_mcp
 ssh root@router "openwrt-mcp authorize-key claude-code '$(cat ~/.ssh/openwrt_mcp.pub)'"
-ssh root@router "openwrt-mcp allow claude-code @readonly 30d"
 claude mcp add openwrt -- ssh -T -i ~/.ssh/openwrt_mcp -o BatchMode=yes root@router
 ```
 
 `authorize-key` 会在 `/etc/dropbear/authorized_keys` 中写入类似下面的一行:
 `command="/usr/bin/openwrt-mcp stdio --client claude-code",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ssh-ed25519 ...`
 该密钥会以客户端名 `claude-code` 获得 MCP 服务器,既不能打开 shell,也不能转发端口。它会拒绝已经是 root 登录的密钥。
+
+**新客户端以 `@routine` 开始:** 可以读取,并可不经询问做小改动(见*策略*);更大的改动会变成由您答复的请求。
+如果客户端只应查看,请加上 `--no-grant`,再运行 `openwrt-mcp allow claude-code @readonly never`。
+已有策略的客户端保持原样。`pair`(HTTP)同理。
 
 桥接把会话转入一个仅 root 可访问的 unix 套接字(`/var/run/openwrt-mcp/mcp.sock`,位于 0700 目录中,权限 0600)。
 **守护进程**运行这些工具,所以在一个会话中启用的回滚在该会话结束后依然有效。套接字上的客户端名是声明而非证明 --
@@ -338,6 +341,7 @@ claude mcp add openwrt -- ssh -T -i ~/.ssh/openwrt_mcp -o BatchMode=yes root@rou
 
 ```sh
 openwrt-mcp allow claude-code @readonly 30d          # every read tool; ubus_call on an allow-list of read methods
+openwrt-mcp allow claude-code @routine never         # + small changes without asking; a new client starts with this
 openwrt-mcp allow claude-code @operator 7d           # + uci_apply/confirm/rollback, service_control, pkg_change,
                                                       #   pkg_config_resolve, wg_new/remove_client, sysupgrade backup
 openwrt-mcp allow claude-code uci_apply 'dhcp.* wireless.*.disabled' 30d
@@ -350,7 +354,20 @@ openwrt-mcp policies | status [--all] | clients
 再次授予相同的工具和范围,会替换该客户端已过期的授权,而不是追加一个块。`status` 用一行统计过期的授权;
 `--all` 会列出它们。
 
-两个预设都不包含 `exec` 或不受限的 `ubus_call`;二者都会绕过安全防护。只读的 ubus 列表由明确的
+`@routine` 是白名单,未列出的内容都会先询问:
+
+| 无需询问 | 先询问 |
+|---|---|
+| 地址保留:`dhcp` 中的 host 和 domain 条目(名称、地址、MAC、租期) | dnsmasq 的服务器和应答、DHCP 选项、关闭 DHCP |
+| Wi-Fi 开关、信道、带宽、功率 | Wi-Fi 名称、密码、加密、新网络 |
+| 路由器名称、时区、`usteer` 漫游、`sqm` 速率 | `network`、`firewall`、`dropbear`、`uhttpd` 以及任何未列出的配置 |
+| `service_control` 的 restart 和 reload | start、stop、enable、disable |
+| `client_access` 的 block、schedule、allow | kick、软件、VPN 客户端、备份、文件、`exec` |
+
+设置更改仍通过带回滚定时器的 `uci_apply`。在 `uci_apply` 的范围中,`dhcp.+` 指节本身(创建或删除),不含其选项;
+`dhcp.*` 两者都包括。
+
+任何预设都不包含 `exec` 或不受限的 `ubus_call`;二者都会绕过安全防护。只读的 ubus 列表由明确的
 `object.method` 对组成,而不是 `*.list` 这类通配符,因为 `session.list` 会返回 LuCI 会话 ID。
 `uci_get '*'` 会读取所有配置,但机密选项(Wi-Fi 密钥、WireGuard 密钥、密码、令牌)的值会以 `<redacted>` 返回;
 见*安全模型*。`exec` 不做屏蔽。

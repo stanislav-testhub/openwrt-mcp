@@ -83,7 +83,7 @@ func uciRootCodeOption(scope string) (string, bool) {
 func uciScopeCovered(globs []string, scope string) bool {
 	opt, ok := uciRootCodeOption(scope)
 	if !ok {
-		return matchAny(globs, scope)
+		return matchAny(globs, scope) || coversSection(globs, scope)
 	}
 	for _, g := range globs {
 		if i := strings.LastIndexByte(g, '.'); i >= 0 && g[i+1:] == opt && matchAny([]string{g}, scope) {
@@ -91,6 +91,13 @@ func uciScopeCovered(globs []string, scope string) bool {
 		}
 	}
 	return false
+}
+
+// coversSection reports whether a glob "<config>.+" covers scope: a section of that config itself (create
+// or remove it), never an option in it. `*` also matches dots, so it cannot say this.
+func coversSection(globs []string, scope string) bool {
+	config, section, ok := strings.Cut(scope, ".")
+	return ok && section != "" && !strings.Contains(section, ".") && contains(globs, config+".+")
 }
 
 // toolScopeCovered is the coverage rule for one tool's scope: uciScopeCovered for uci_apply,

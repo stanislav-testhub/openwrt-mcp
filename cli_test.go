@@ -220,6 +220,23 @@ func TestCLIPairNeverStoresTheTokenOnlyItsDigest(t *testing.T) {
 	}
 	c.fails("usage", "pair")
 	c.fails("usage", "unpair")
+
+	// A new client can do small things at once; --no-grant leaves it with nothing. The token stays the
+	// only thing on stdout.
+	starts := func(client string) bool {
+		cfg, err := LoadConfig(c.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ok, _ := cfg.Authorise(client, "uci_apply", []string{"wireless.radio0.channel"}, time.Now())
+		return ok
+	}
+	if !starts("laptop") {
+		t.Error("a paired client has no starting access")
+	}
+	if out, errs, code := c.run("pair", "quiet", "--no-grant"); code != 0 || starts("quiet") || strings.Contains(strings.TrimSpace(out), "\n") || !strings.Contains(errs, "nothing yet") {
+		t.Errorf("pair --no-grant: exit %d, starts %v, stderr %q", code, starts("quiet"), errs)
+	}
 }
 
 func TestCLIStatusJSONIsValidAndCarriesNoSecrets(t *testing.T) {

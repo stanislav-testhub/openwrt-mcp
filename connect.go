@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -186,10 +187,16 @@ func runConnect(w, errw io.Writer, env connectEnv, p connectParams, write, repla
 	// in a POSIX shell, PowerShell and cmd. It holds only characters validated above (the name
 	// and the "<type> <base64>" key), so nothing in it needs escaping.
 	remote := func(cmd string) string { return q(admin...) + ` "` + cmd + `"` }
-	fmt.Fprintf(w, "     %s\n", remote("openwrt-mcp authorize-key "+p.Name+" '"+pub+"'"))
-	fmt.Fprintf(w, "     %s\n", remote("openwrt-mcp allow "+p.Name+" @readonly 30d"))
-	fmt.Fprintf(w, "   The first binds the key to the MCP bridge: it cannot open a shell or forward ports.\n"+
-		"   The second lets it read; ask for @operator only when you want it to change things.\n\n")
+	if slices.Contains(p.Session, "--read-only") {
+		fmt.Fprintf(w, "     %s\n", remote("openwrt-mcp authorize-key "+p.Name+" '"+pub+"' --no-grant"))
+		fmt.Fprintf(w, "     %s\n", remote("openwrt-mcp allow "+p.Name+" @readonly never"))
+		fmt.Fprintf(w, "   The first binds the key to the MCP bridge: it cannot open a shell or forward ports.\n"+
+			"   The second lets it read and change nothing.\n\n")
+	} else {
+		fmt.Fprintf(w, "     %s\n", remote("openwrt-mcp authorize-key "+p.Name+" '"+pub+"'"))
+		fmt.Fprintf(w, "   It binds the key to the MCP bridge: it cannot open a shell or forward ports. A new client may\n"+
+			"   read and make small changes (@routine); anything bigger asks you first.\n\n")
+	}
 
 	if isWSL() && p.Client != "claude-code" && p.Client != "codex" {
 		fmt.Fprintf(w, "   Note: this is WSL. A Windows-side client uses the Windows ssh and the Windows ~/.ssh, not these.\n"+

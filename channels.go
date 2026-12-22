@@ -112,7 +112,7 @@ func rpcdPair(env rpcdEnv, raw json.RawMessage) (any, error) {
 		return nil, rpcdFail("bad client name %q", in.Client)
 	}
 	if in.Preset == "" {
-		in.Preset = "readonly"
+		in.Preset = startingPreset
 	}
 	var blocks []presetPolicy
 	if in.Preset != "none" {
@@ -120,7 +120,7 @@ func rpcdPair(env rpcdEnv, raw json.RawMessage) (any, error) {
 			return nil, rpcdFail("%v (or none)", err)
 		}
 		if in.Duration == "" {
-			in.Duration = "7d"
+			in.Duration = "never"
 		}
 		if in.Duration != "never" && !slices.Contains(rpcdDurations, in.Duration) {
 			return nil, rpcdFail("duration %q is not offered (%s, never)", in.Duration, strings.Join(rpcdDurations, ", "))

@@ -63,7 +63,7 @@ const handlers = {
 		return { id: p[0], state: r.state };
 	},
 	grant: p => { calls.push(['grant', p]); return { blocks: 1 }; },
-	grant_preset: p => { calls.push(['grant_preset', p]); return { blocks: 3 }; },
+	grant_preset: p => { calls.push(['grant_preset', p]); if (presetHook) presetHook(); return { blocks: 3 }; },
 	revoke: p => { calls.push(['revoke', p]); return { removed: 1 }; },
 	revoke_tools: p => { calls.push(['revoke_tools', p]); return { removed: 1 }; },
 	permit_all: p => { calls.push(['permit_all', p]); return { client: p[0] }; },
@@ -92,6 +92,7 @@ String.prototype.format = function(...a) { let i = 0; return this.replace(/%[sd]
 const page = new Function('view', 'rpc', 'ui', 'poll', 'E', '_', 'L', 'window', 'document', src)(
 	view, rpc, ui, { add() {} }, E, s => s, { url: p => '/cgi-bin/luci/' + p, dom: { create: E } }, win, doc);
 
+let presetHook = null; // what a preset does to the state, for a test that goes on after it
 const tool = (name, title, badge, extra = {}) => ({ name, title, badge, readonly: false, ...extra });
 const READ = [ 'system_status', 'logread', 'network_clients', 'firewall_show', 'service_list', 'net_diag', 'pkg_query', 'pkg_config_diff',
 	'wg_list_clients', 'uci_get', 'ubus_call', 'sysupgrade', 'ubus_list' ];
@@ -484,24 +485,24 @@ fresh();
 	assert.match(cols[0], /mcp-status.*mcp-allowed/);
 }
 
-// 12. Which of the three big choices the grants amount to
+// 12. Which of the big choices the grants amount to
 fresh();
 {
 	const { root } = await load();
 	const radios = find(pane(root, 'permissions'), x => x.attrs.type === 'radio');
-	assert.deepEqual(radios.map(r => r.attrs['data-choice']), [ 'look', 'change', 'nothing' ]);
-	assert.deepEqual(radios.map(r => r.checked), [ true, false, false ]);
+	assert.deepEqual(radios.map(r => r.attrs['data-choice']), [ 'look', 'small', 'change', 'nothing' ]);
+	assert.deepEqual(radios.map(r => r.checked), [ true, false, false, false ]);
 	assert.match(text(pane(root, 'permissions')), /Claude Code will be able to look for 1 hour\./);
 	fresh();
 	state.st.policies.push({ index: 4, client: 'claude-code', tools: [ 'logread' ], scopes: [ '*' ], expires: iso(3600e3), expired: false, enabled: true });
 	state.st.policies.splice(0, 4);
 	const r2 = (await load()).root;
-	assert.deepEqual(find(pane(r2, 'permissions'), x => x.attrs.type === 'radio').map(r => r.checked), [ false, false, false ]);
+	assert.deepEqual(find(pane(r2, 'permissions'), x => x.attrs.type === 'radio').map(r => r.checked), [ false, false, false, false ]);
 	assert.match(text(pane(r2, 'permissions')), /Custom: set below/);
 	fresh();
 	state.st.policies = [];
 	const r3 = (await load()).root;
-	assert.deepEqual(find(pane(r3, 'permissions'), x => x.attrs.type === 'radio').map(r => r.checked), [ false, false, true ], 'nothing granted is Nothing');
+	assert.deepEqual(find(pane(r3, 'permissions'), x => x.attrs.type === 'radio').map(r => r.checked), [ false, false, false, true ], 'nothing granted is Nothing');
 }
 
 // 13. Apply replaces what the assistant had, so a smaller choice really takes abilities away
@@ -547,7 +548,7 @@ fresh();
 	ua.checked = true; ua.listeners.change();
 	assert.equal(sw('uci_apply').checked, true, 'the draft survives the redraw');
 	assert.equal(sw('logread').checked, false);
-	assert.deepEqual(find(pane(root, 'permissions'), x => x.attrs.type === 'radio').map(r => r.checked), [ false, false, false ], 'a hand edit is no preset');
+	assert.deepEqual(find(pane(root, 'permissions'), x => x.attrs.type === 'radio').map(r => r.checked), [ false, false, false, false ], 'a hand edit is no preset');
 	apply().listeners.click();
 	await flush();
 	assert.deepEqual(calls.map(c => c[0] + ':' + (c[0] === 'grant' ? c[1][1] + '/' + c[1][2] + '/' + c[1][3] : c[1][1])),
@@ -617,6 +618,53 @@ fresh();
 	assert.equal(sw('uci_apply').checked, true);
 	assert.equal(sw('exec').checked, false);
 	assert.equal(calls.length, 0);
+}
+
+// 16c. The everyday level: recognised by its limits, meant to stay, and hand edits on top keep those limits
+function everyday(client) {
+	const mk = (index, tools, scopes) => ({ index, client, tools, scopes, max_per_min: 60, expires: '', expired: false, enabled: true });
+	return lookOnly(client, '').concat([ mk(4, [ 'uci_apply' ], [ 'dhcp.+', 'wireless.*.channel' ]), mk(5, [ 'uci_confirm', 'uci_rollback' ], [ '*' ]),
+		mk(6, [ 'service_control' ], [ '*.restart', '*.reload' ]) ]);
+}
+fresh();
+{
+	const { root } = await load();
+	const pick = c => { const [ r ] = find(pane(root, 'permissions'), x => x.attrs['data-choice'] === c); r.checked = true; r.listeners.change(); };
+	pick('small');
+	assert.match(text(pane(root, 'permissions')), /look and make small changes until you remove it/);
+	pick('change');
+	assert.match(text(pane(root, 'permissions')), /look and change for 1 hour/, 'a wider level does not inherit the open end');
+	pick('small');
+	const sw = id => find(abilityRow(root, id), x => x.tag === 'input')[0];
+	assert.equal(sw('uci_apply').checked, true);
+	assert.equal(sw('pkg_change').checked, false);
+	const vpn = sw('wg_remove_client');
+	vpn.checked = true; vpn.listeners.change();
+	const grant = state.st;
+	presetHook = () => { grant.policies = everyday('claude-code'); };
+	byAct(pane(root, 'permissions'), 'apply')[0].listeners.click();
+	await flush(); await flush(); await flush();
+	presetHook = null;
+	assert.deepEqual(calls.map(c => [ c[0] ].concat(c[1]).join(' ')), [ 'revoke claude-code  true', 'grant_preset claude-code routine never',
+		'grant claude-code wg_remove_client * never ' + calls[2][1][4] ], 'no unlimited uci_apply');
+}
+fresh();
+{
+	state.st.policies = everyday('claude-code');
+	const { root } = await load();
+	const chosen = () => find(pane(root, 'permissions'), x => x.attrs['data-choice'] && x.checked).map(x => x.attrs['data-choice']);
+	assert.deepEqual(chosen(), [ 'small' ]);
+	const row = text(abilityRow(root, 'uci_apply'));
+	assert.match(row, /Wi-Fi settings, only: channel/, 'part of the Wi-Fi settings is not all of them');
+	assert.match(row, /DHCP, DNS\), only: entries/);
+	assert.match(text(pane(root, 'permissions')), /make small changes until you remove it/, 'the page shows the open end it was given with');
+}
+fresh();
+{
+	state.st.policies = everyday('claude-code');
+	state.st.policies[4].scopes = [ '*' ];
+	const { root } = await load();
+	assert.deepEqual(find(pane(root, 'permissions'), x => x.attrs['data-choice'] && x.checked).length, 0, 'without limits it is not the everyday level');
 }
 
 // 17. Duplicate grants are one line; a never-ending grant beats a dated one; Advanced says how many were merged
@@ -1062,7 +1110,7 @@ fresh();
 	find(c, x => x.attrs.id === 'openwrt-mcp-pair-key')[0].value = 'ssh-ed25519 AAAAexample laptop';
 	byAct(c, 'pair')[0].listeners.click();
 	await flush();
-	assert.deepEqual(calls, [ [ 'pair', [ 'laptop', 'ssh-ed25519 AAAAexample laptop', 'readonly', '7d' ] ] ]);
+	assert.deepEqual(calls, [ [ 'pair', [ 'laptop', 'ssh-ed25519 AAAAexample laptop', 'routine', 'never' ] ] ]);
 	assert.match(notes.join(' '), /Paired laptop/);
 }
 fresh();

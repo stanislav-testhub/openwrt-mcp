@@ -101,7 +101,7 @@ are welcome.
 | Firewall | -- | `firewall_show`: nft ruleset, `fw4 print`, `fw4 check` |
 | Services | -- | `service_list` / `service_control` via rpcd `rc` |
 | Scope globs | `[0]` was a character class | brackets are literal: `firewall.@rule[3].*` means what it says |
-| Presets | -- | `openwrt-mcp allow <client> @readonly|@operator <dur>` |
+| Presets | -- | `openwrt-mcp allow <client> @readonly|@routine|@operator <dur>` |
 
 ---
 
@@ -323,7 +323,7 @@ it can harm you, and each switch is audited.
 
 | Channel | Option | What it does | How it can harm you |
 |---|---|---|---|
-| Pair from LuCI | `pairing` | A *Clients* tab: paste the key that `openwrt-mcp connect` prints, name the client, pick a starting preset (Read-only by default). Writes the same forced-command line as `authorize-key`. | Anyone with LuCI write access can add a key that reaches the router over SSH. |
+| Pair from LuCI | `pairing` | A *Clients* tab: paste the key that `openwrt-mcp connect` prints, name the client, pick a starting preset (*Look and small changes* by default). Writes the same forced-command line as `authorize-key`. | Anyone with LuCI write access can add a key that reaches the router over SSH. |
 | Push hook | `push_hook` | Each new request fires the ubus event `openwrt-mcp.request` and runs the executables in `/etc/openwrt-mcp/hooks.d/` with the redacted request as JSON on stdin (10 s limit; group- or world-writable, non-executable and dot files are skipped). For Telegram, ntfy or Home Assistant; `examples/hooks/telegram` and `examples/hooks/ntfy` are ready to copy, with credentials read from UCI. A notification does not approve; it points at LuCI. | Request details leave the router, and a hook runs as root. |
 | Approve in chat | `chat_approve`, `list chat_approve_client` | A client that negotiates elicitation also shows the request in its own prompt. For a grant: exact scope only, 15 minutes, 1 hour or 8 hours, never for a root-shell tool or *Permit all*. For one call (see *Approving one call at a time*): an exact `exec` too, since nothing is granted. | The client relays your answer. A client or agent that auto-answers prompts would grant itself. |
 
@@ -439,7 +439,6 @@ A dedicated key, bound on the router to the MCP bridge and nothing else:
 ```sh
 ssh-keygen -t ed25519 -N '' -f ~/.ssh/openwrt_mcp
 ssh root@router "openwrt-mcp authorize-key claude-code '$(cat ~/.ssh/openwrt_mcp.pub)'"
-ssh root@router "openwrt-mcp allow claude-code @readonly 30d"
 claude mcp add openwrt -- ssh -T -i ~/.ssh/openwrt_mcp -o BatchMode=yes root@router
 ```
 
@@ -447,6 +446,11 @@ claude mcp add openwrt -- ssh -T -i ~/.ssh/openwrt_mcp -o BatchMode=yes root@rou
 `command="/usr/bin/openwrt-mcp stdio --client claude-code",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ssh-ed25519 ...`
 into `/etc/dropbear/authorized_keys`: that key gets the MCP server as client `claude-code` and
 cannot open a shell or forward ports. It refuses a key that is already a root login.
+
+**A new client starts with `@routine`:** it reads, and makes small changes without asking (see *Policies*). Anything
+bigger becomes a request you answer. For a client that should only look, add `--no-grant` and run
+`openwrt-mcp allow claude-code @readonly never`. A client that already has a policy keeps exactly that. `pair` (HTTP)
+works the same way.
 
 The bridge pipes the session into a root-only unix socket (`/var/run/openwrt-mcp/mcp.sock`,
 0600 in a 0700 directory). The **daemon** runs the tools, so a rollback armed in one session
@@ -479,6 +483,7 @@ wildcards; brackets are literal), a calls/minute ceiling and an expiry. Changes 
 
 ```sh
 openwrt-mcp allow claude-code @readonly 30d          # every read tool; ubus_call on an allow-list of read methods
+openwrt-mcp allow claude-code @routine never         # + small changes without asking; a new client starts with this
 openwrt-mcp allow claude-code @operator 7d           # + uci_apply/confirm/rollback, service_control, pkg_change,
                                                       #   pkg_config_resolve, wg_new/remove_client, sysupgrade backup
 openwrt-mcp allow claude-code uci_apply 'dhcp.* wireless.*.disabled' 30d
@@ -491,7 +496,22 @@ openwrt-mcp policies | status [--all] | clients
 Granting the same tools and scopes again replaces the client's expired grant instead of adding
 a block. `status` counts expired grants in one line; `--all` lists them.
 
-Neither preset includes `exec` or unrestricted `ubus_call`; both bypass the safety rails. The
+`@routine` is an allow-list, so what it does not name asks first:
+
+| Runs without asking | Asks first |
+|---|---|
+| address reservations: host and domain entries in `dhcp` (name, address, MAC, lease time) | dnsmasq's servers and answers, DHCP options, switching DHCP off |
+| Wi-Fi on or off, channel, width, power | Wi-Fi names, passwords, encryption, new networks |
+| router name, time zone, `usteer` roaming, `sqm` rates | `network`, `firewall`, `dropbear`, `uhttpd`, any config not on the list |
+| `service_control` restart and reload | start, stop, enable, disable |
+| `client_access` block, schedule, allow | kick, software, VPN clients, backups, files, `exec` |
+
+Settings changes still go through `uci_apply` with its rollback timer. In a uci_apply scope, `dhcp.+` means a section
+itself (create or remove it) and not its options; `dhcp.*` means both. To let a client change one more thing for good,
+add it: `openwrt-mcp allow claude-code uci_apply 'adblock.global.*' never`. To be asked for every single call of
+something granted, mark it with `approve_tools` or `approve_scopes` (*Approving one call at a time*).
+
+No preset includes `exec` or unrestricted `ubus_call`; both bypass the safety rails. The
 read-only ubus list is explicit `object.method` pairs, not `*.list`-style globs, because
 `session.list` returns LuCI session ids. `uci_get '*'` reads every config, but the values of
 secret options (Wi-Fi keys, WireGuard keys, passwords, tokens) come back as `<redacted>`; see

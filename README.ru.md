@@ -93,7 +93,7 @@ SSH-сессию, которую вы настраиваете сами. Инс�
 | Файрвол | -- | `firewall_show`: набор правил nft, `fw4 print`, `fw4 check` |
 | Службы | -- | `service_list` / `service_control` через rpcd `rc` |
 | Маски областей | `[0]` был классом символов | скобки буквальные: `firewall.@rule[3].*` означает ровно то, что написано |
-| Пресеты | -- | `openwrt-mcp allow <client> @readonly|@operator <dur>` |
+| Пресеты | -- | `openwrt-mcp allow <client> @readonly|@routine|@operator <dur>` |
 
 ---
 
@@ -340,7 +340,6 @@ ssh -T root@192.168.1.1 -- --read-only call uci_get '{"config":"network"}'   # �
 ```sh
 ssh-keygen -t ed25519 -N '' -f ~/.ssh/openwrt_mcp
 ssh root@router "openwrt-mcp authorize-key claude-code '$(cat ~/.ssh/openwrt_mcp.pub)'"
-ssh root@router "openwrt-mcp allow claude-code @readonly 30d"
 claude mcp add openwrt -- ssh -T -i ~/.ssh/openwrt_mcp -o BatchMode=yes root@router
 ```
 
@@ -349,6 +348,11 @@ claude mcp add openwrt -- ssh -T -i ~/.ssh/openwrt_mcp -o BatchMode=yes root@rou
 в `/etc/dropbear/authorized_keys`: этот ключ получает MCP-сервер под именем клиента
 `claude-code` и не может ни открыть оболочку, ни пробросить порты. Ключ, который уже является
 входом root, он отвергает.
+
+**Новый клиент начинает с `@routine`:** читает и делает мелкие изменения без вопросов (см. *Политики*). Всё
+крупнее становится запросом, на который отвечаете вы. Если клиент должен только смотреть, добавьте `--no-grant` и
+выполните `openwrt-mcp allow claude-code @readonly never`. Клиент, у которого политика уже есть, остаётся ровно при
+ней. `pair` (HTTP) работает так же.
 
 Мост передаёт сессию в unix-сокет, доступный только root (`/var/run/openwrt-mcp/mcp.sock`,
 0600 в каталоге 0700). Инструменты выполняет **демон**, поэтому откат, взведённый в одной
@@ -382,6 +386,7 @@ claude mcp add openwrt -- ssh -T -i ~/.ssh/openwrt_mcp -o BatchMode=yes root@rou
 
 ```sh
 openwrt-mcp allow claude-code @readonly 30d          # every read tool; ubus_call on an allow-list of read methods
+openwrt-mcp allow claude-code @routine never         # + small changes without asking; a new client starts with this
 openwrt-mcp allow claude-code @operator 7d           # + uci_apply/confirm/rollback, service_control, pkg_change,
                                                       #   pkg_config_resolve, wg_new/remove_client, sysupgrade backup
 openwrt-mcp allow claude-code uci_apply 'dhcp.* wireless.*.disabled' 30d
@@ -393,6 +398,20 @@ openwrt-mcp policies | status [--all] | clients
 
 Повторная выдача тех же инструментов и областей заменяет истёкшее разрешение клиента, а не
 добавляет новый блок. `status` в одной строке считает истёкшие разрешения; `--all` перечисляет их.
+
+`@routine` -- белый список: чего в нём нет, о том клиент сначала спросит.
+
+| Без вопросов | Сначала запрос |
+|---|---|
+| закреплённые адреса: записи host и domain в `dhcp` (имя, адрес, MAC, срок аренды) | серверы и ответы dnsmasq, опции DHCP, выключение DHCP |
+| Wi-Fi: вкл/выкл, канал, ширина, мощность | имена, пароли и шифрование Wi-Fi, новые сети |
+| имя роутера, часовой пояс, роуминг `usteer`, скорости `sqm` | `network`, `firewall`, `dropbear`, `uhttpd`, любая конфигурация не из списка |
+| `service_control`: restart и reload | start, stop, enable, disable |
+| `client_access`: block, schedule, allow | kick, программы, клиенты VPN, резервные копии, файлы, `exec` |
+
+Настройки по-прежнему меняются через `uci_apply` с таймером отката. Область `dhcp.+` в `uci_apply` означает саму секцию
+(создать или удалить), но не её опции; `dhcp.*` -- и то и другое. Разрешить клиенту ещё что-то насовсем:
+`openwrt-mcp allow claude-code uci_apply 'adblock.global.*' never`.
 
 Ни один пресет не включает `exec` и неограниченный `ubus_call`: оба обходят защитные механизмы.
 Список ubus только для чтения состоит из явных пар `object.method`, а не масок вида `*.list`,

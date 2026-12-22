@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"strings"
@@ -77,15 +78,17 @@ func main() {
 		}
 
 	case "authorize-key":
+		var noGrant bool
+		args, noGrant = takeFlag(args, "--no-grant")
 		if len(args) != 3 {
-			die("usage: openwrt-mcp authorize-key <client> '<ssh public key line>'\n" +
+			die("usage: openwrt-mcp authorize-key <client> '<ssh public key line>' [--no-grant]\n" +
 				"  binds a dedicated key to the stdio bridge for <client> in /etc/dropbear/authorized_keys")
 		}
 		line, err := authorizeKey("/etc/dropbear/authorized_keys", args[1], args[2])
 		must(err)
 		fmt.Printf("added to /etc/dropbear/authorized_keys:\n  %s\n\n"+
-			"Point your MCP client at:  ssh -T -i <that key> -p <ssh port> root@<router>\n"+
-			"and grant it something:    openwrt-mcp allow %s @readonly 30d\n", line, args[1])
+			"Point your MCP client at:  ssh -T -i <that key> -p <ssh port> root@<router>\n", line)
+		startClient(os.Stdout, *configPath, args[1], noGrant)
 
 	case "revoke":
 		if len(args) != 2 {
@@ -97,8 +100,10 @@ func main() {
 		auditCLI(*configPath, "revoke", "", fmt.Sprintf("removed %d policy block(s) for %q", n, args[1]))
 
 	case "pair":
+		var noGrant bool
+		args, noGrant = takeFlag(args, "--no-grant")
 		if len(args) != 2 {
-			die("usage: openwrt-mcp pair <client-name>")
+			die("usage: openwrt-mcp pair <client-name> [--no-grant]")
 		}
 		ts, err := LoadTokens(tokensPath(*statePath))
 		must(err)
@@ -106,6 +111,7 @@ func main() {
 		must(err)
 		// Printed once and never recoverable: only the SHA-256 digest is stored.
 		fmt.Println(raw)
+		startClient(os.Stderr, *configPath, args[1], noGrant) // stdout is the token alone
 		if cfg, err := LoadConfig(*configPath); err == nil && cfg.Listen == "" {
 			fmt.Fprintln(os.Stderr, "note: option listen is empty, so the HTTP transport is off and this token has nothing to open")
 		}
@@ -163,7 +169,7 @@ func main() {
 		}
 		if len(args) != 5 {
 			die("usage: openwrt-mcp allow <client> <tool[,tool...]> <scope-glob[ scope-glob...]> <duration|never> [--shell-equivalent]\n" +
-				"       openwrt-mcp allow <client> @readonly|@operator <duration|never>\n" +
+				"       openwrt-mcp allow <client> @readonly|@routine|@operator <duration|never>\n" +
 				"  e.g. openwrt-mcp allow claude-code uci_apply 'dhcp.* wireless.*.disabled' 30d")
 		}
 		var tools []string
@@ -384,6 +390,26 @@ func main() {
 // extraCommands holds commands that exist only in special builds (scrub_cmd.go, -tags capture).
 var extraCommands = map[string]func(args []string) int{}
 
+// startClient gives a newly connected client its starting access and says on w what that is.
+func startClient(w io.Writer, configPath, client string, noGrant bool) {
+	if noGrant {
+		fmt.Fprintf(w, "it may do nothing yet; grant it something: openwrt-mcp allow %s @readonly 30d\n", client)
+		return
+	}
+	given, err := grantStarting(configPath, client)
+	if err != nil {
+		fmt.Fprintf(w, "warning: the client is connected but its starting access is not written: %v\n", err)
+		return
+	}
+	if !given {
+		fmt.Fprintf(w, "%s keeps the permissions it already has (openwrt-mcp policies)\n", client)
+		return
+	}
+	auditCLI(configPath, "grant", "", fmt.Sprintf("%s: starting preset @%s", client, startingPreset))
+	fmt.Fprintf(w, "%s may read and make small changes (@%s); anything bigger asks you first.\n"+
+		"  only look: openwrt-mcp revoke %s && openwrt-mcp allow %s @readonly never\n", client, startingPreset, client, client)
+}
+
 // checkScopes refuses a scope that would be stored but could never match: a comma (tools are
 // comma-separated, scopes are space-separated), a quote (it would end the UCI value) or a
 // placeholder bracket (a copied <service>.restart).
@@ -514,11 +540,12 @@ func usage() {
   serve                                       run the daemon (loopback TCP + root-only unix socket)
   stdio    --client <name>                    bridge stdin/stdout to the daemon (SSH forced command)
   authorize-key <client> '<pubkey>'           bind a dedicated SSH key to the stdio bridge
+                                              (a new client may make small changes, @routine; --no-grant: nothing)
   pair     <client>                           mint a bearer token for the HTTP transport, printed once
   unpair   <client>                           revoke every token for a client
   clients                                     list paired (HTTP) clients
   allow    <client> <tools> <scopes> <dur>    grant a standing policy (a shell-like exec needs --shell-equivalent)
-  allow    <client> @readonly|@operator <dur> grant a preset
+  allow    <client> @readonly|@routine|@operator <dur> grant a preset (@routine: small changes without asking)
   allow    <client> @all <dur<=24h> --shell-equivalent   permit everything, briefly (a root shell)
   revoke   <client>                           remove every policy for a client (config: %s)
   policies                                    show current grants

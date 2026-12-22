@@ -92,8 +92,8 @@ func TestPairWritesTheCLIsKeyLineAndAStartingPreset(t *testing.T) {
 	if strings.TrimSpace(string(got)) != want {
 		t.Errorf("authorized_keys holds %q, want the CLI's %q", got, want)
 	}
-	if !r.allowed("laptop", "uci_get", "network") || r.allowed("laptop", "uci_apply", "network.lan") {
-		t.Error("the default starting preset is not read-only")
+	if !r.allowed("laptop", "uci_get", "network") || !r.allowed("laptop", "uci_apply", "wireless.radio0.channel") || r.allowed("laptop", "uci_apply", "network.lan") {
+		t.Error("the default starting preset is not the everyday one")
 	}
 	a := r.audit()
 	if !strings.Contains(a, `"pair"`) || strings.Contains(a, "AAAAC3NzaC1lZDI1NTE5") {
