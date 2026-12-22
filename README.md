@@ -53,7 +53,7 @@ the lowest and highest of four job summaries (the figures move by a few hundred 
     and says why.
   - **fw3 (OpenWrt 21.02 and older, or firmware built on it):** best effort. `firewall_show` answers `ruleset` (`iptables-save`,
     IPv4) and `rendered` (`fw3 -q print`); `check`, `table` and `chain` are refused; a firewall apply is not pre-checked.
-  - **Tested on:** 25.12.5 on a GL-MT6000 (hardware); the unit tests run both managers on fakes; CI runs the package and uci
+  - **Tested on:** 25.12.7 on a GL-MT6000 (hardware) and on an x86-64 virtual machine; the unit tests run both managers on fakes; CI runs the package and uci
     tools in the `openwrt/rootfs` container of 24.10 and 25.12 (no ubus or netifd there, so network, wireless and firewall
     paths are not covered). Firmware derived from OpenWrt (GL.iNet, ImmortalWrt) is best effort.
 - **Your PC:** OpenSSH (Windows 10 and later, macOS and Linux have it). Installing from a release
@@ -63,7 +63,8 @@ the lowest and highest of four job summaries (the figures move by a few hundred 
   mips/mipsle softfloat, mips64/mips64le, x86, x86-64, riscv64); `install.sh` reads the router's
   `DISTRIB_ARCH` and picks it, or cross-compiles when you build from source.
 
-Tested on a GL.iNet GL-MT6000 (mediatek/filogic, `aarch64_cortex-a53`) with OpenWrt 25.12.5.
+Tested on a GL.iNet GL-MT6000 (mediatek/filogic, `aarch64_cortex-a53`) and on an x86-64 virtual machine, both with
+OpenWrt 25.12.7.
 Nothing in the code is specific to that board.
 
 ---
@@ -881,13 +882,17 @@ questions are synthetic and the set is small, so a gap of a few answers is noise
 
 **Not yet verified on hardware** (covered by the fake-router tests only): `pkg_change` with `commit`,
 the LuCI page rendering, the web-root guard on a real `/www` path or symlink, a real power cycle (the
-recovery path is the same one the `SIGKILL` test exercises), and keep.d across a real sysupgrade on hardware. A management-path change applied *with* a probe (then
+recovery path is the same one the `SIGKILL` test exercises). A management-path change applied *with* a probe (then
 confirmed) and a probe failure left to the rollback timer (the timer restored the old value) were run on an
 OpenWrt 24.10.8 virtual machine (QEMU), not on hardware. keep.d and the change history across a real
 `sysupgrade` (stock 25.12.6 x86-64 image, settings kept) were run on a 25.12.6 virtual machine three times in a
 row: the daemon came back running each time, `uci_get history=list` and `history=diff:` still read the change made
 before the first flash. The first run found that the keep.d list did not name itself, so everything but
-`/etc/config/openwrt-mcp` was lost on the second flash; fixed. For 1.3.0 also: `connect --write` against a real Claude Code,
+`/etc/config/openwrt-mcp` was lost on the second flash; fixed. An upgrade from 25.12.6 to 25.12.7 on that virtual machine
+kept the binary, the grants and the autostart, and the same build then passed on 25.12.7: an install from nothing, every
+read tool, `uci_apply` with confirm and with the timer, a firewall rule, a package install, one approval for a whole task,
+and the LuCI page and widget. A GL-MT6000 went from 25.12.6 to 25.12.7 with an `owut` image: the binary, the grants and the
+autostart were kept and the read tools answered; configuration writes were not repeated there on 25.12.7. For 1.3.0 also: `connect --write` against a real Claude Code,
 Codex, Claude Desktop, Gemini or VS Code (only the file merge and the command line are tested),
 anything on macOS, and the installer's download path on a router (the release workflow has run and
 published 1.2.0 and 1.3.0, but `install-router.sh` has not been run against them). For 1.4.0 also: the read-back after a write ran on hardware for `uci_apply`, `wg_new_client`

@@ -133,8 +133,8 @@ func (s *Server) systemStatus(ctx context.Context, in systemStatusIn) (string, s
 			sd.Load[i] = float64(l) / 65536
 		}
 		sd.MemoryMiB = &statusMem{si.Memory.Total >> 20, si.Memory.Available >> 20}
-		sd.OverlayKiB = &statusMem{si.Root.Total >> 10, si.Root.Avail >> 10}
-		sd.TmpKiB = &statusMem{si.Tmp.Total >> 10, si.Tmp.Avail >> 10}
+		sd.OverlayKiB = &statusMem{si.Root.Total, si.Root.Avail} // ubus counts both in KiB
+		sd.TmpKiB = &statusMem{si.Tmp.Total, si.Tmp.Avail}
 		fmt.Fprintf(&b, "uptime %s, load %s\n", (time.Duration(si.Uptime) * time.Second).String(), strings.Join(load, " "))
 		fmt.Fprintf(&b, "memory %d/%d MiB available; overlay %d/%d MiB free; /tmp %d/%d MiB free\n",
 			si.Memory.Available>>20, si.Memory.Total>>20, si.Root.Avail>>10, si.Root.Total>>10,

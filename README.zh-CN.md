@@ -39,7 +39,7 @@ Claude Code(或任何 MCP 客户端)可以查看并修改路由器 -- 受默认�
     `mode=audit` 跳过软件包审计并说明原因。
   - **fw3(OpenWrt 21.02 及更早版本,或基于它的固件):** 尽力而为。`firewall_show` 支持 `ruleset`(`iptables-save`,IPv4)和
     `rendered`(`fw3 -q print`);`check`、`table` 和 `chain` 会被拒绝;防火墙的应用不做预先检查。
-  - **测试环境:** GL-MT6000 上的 25.12.5(硬件);单元测试在模拟环境中运行两种包管理器;CI 在 24.10 和 25.12 的 `openwrt/rootfs`
+  - **测试环境:** GL-MT6000(硬件)和 x86-64 虚拟机上的 25.12.7;单元测试在模拟环境中运行两种包管理器;CI 在 24.10 和 25.12 的 `openwrt/rootfs`
     容器中运行软件包和 uci 工具(那里没有 ubus 和 netifd,因此网络、无线和防火墙路径未被覆盖)。基于 OpenWrt 的固件(GL.iNet、ImmortalWrt)尽力而为。
 - **您的电脑:** OpenSSH(Windows 10 及更高版本、macOS 和 Linux 均自带)。从发布版安装不需要其他东西。
   从源码构建需要 Go 1.26+、`ssh` 和 `tar`(Linux、macOS,或 Windows 上的 Git Bash)。
@@ -47,7 +47,7 @@ Claude Code(或任何 MCP 客户端)可以查看并修改路由器 -- 受默认�
   mips/mipsle softfloat、mips64/mips64le、x86、x86-64、riscv64);`install.sh` 读取路由器的
   `DISTRIB_ARCH` 并选择对应文件,从源码构建时则进行交叉编译。
 
-已在 GL.iNet GL-MT6000(mediatek/filogic,`aarch64_cortex-a53`)和 OpenWrt 25.12.5 上测试。
+已在 GL.iNet GL-MT6000(mediatek/filogic,`aarch64_cortex-a53`)和 x86-64 虚拟机上测试,均为 OpenWrt 25.12.7。
 代码中没有任何内容是专用于该开发板的。
 
 ---

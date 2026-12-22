@@ -319,6 +319,16 @@ func TestOverviewIncludeSaysRequestsInTheWordsOfThePage(t *testing.T) {
 		if string(a) != string(b) {
 			t.Errorf("%s differs between the page and the include:\n%s\n---\n%s", name, a, b)
 		}
+		// A read method the pages do not know shows every client's read access as Full control.
+		if name == "READONLY_UBUS" {
+			var got []string
+			for _, m := range regexp.MustCompile(`'([^']+)'`).FindAllStringSubmatch(string(a), -1) {
+				got = append(got, m[1])
+			}
+			if !sameSet(got, readonlyUbus) {
+				t.Errorf("the pages list %v as read-only, presets.go %v", got, readonlyUbus)
+			}
+		}
 	}
 }
 

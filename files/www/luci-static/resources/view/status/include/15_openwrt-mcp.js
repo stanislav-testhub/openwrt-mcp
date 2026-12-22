@@ -60,7 +60,7 @@ var VERBS = {
 	pkg_config_resolve: _('settle settings after a software update'), wg_list_clients: _('see the VPN devices'),
 	wg_new_client: _('add a VPN device'), wg_remove_client: _('remove a VPN device'), service_control: _('start, stop or restart a service'),
 	sysupgrade: _('check for firmware updates or make a backup'), mfa_unlock: _('unlock protected abilities with your code'),
-	ubus_call: _('call an internal router service'), exec: _('run a command as root')
+	ubus_call: _('call an internal router service'), client_access: _('block or schedule a device’s internet'), managed_file: _('edit scheduled tasks and other files'), exec: _('run a command as root')
 };
 
 var AREAS = {
@@ -70,7 +70,7 @@ var AREAS = {
 
 var READONLY_UBUS = [ 'system.board', 'system.info', 'network.interface.dump', 'network.interface.*.status', 'network.device.status',
 	'network.wireless.status', 'iwinfo.devices', 'iwinfo.info', 'iwinfo.assoclist', 'iwinfo.freqlist', 'iwinfo.txpowerlist',
-	'iwinfo.countrylist', 'iwinfo.survey', 'hostapd.*.get_clients', 'hostapd.*.get_status', 'luci-rpc.getDHCPLeases',
+	'iwinfo.countrylist', 'iwinfo.survey', 'iwinfo.scan', 'hostapd.*.get_clients', 'hostapd.*.get_status', 'luci-rpc.getDHCPLeases',
 	'luci-rpc.getHostHints', 'luci-rpc.getNetworkDevices', 'luci-rpc.getWirelessDevices', 'luci-rpc.getBoardJSON', 'service.list',
 	'rc.list', 'dnsmasq.metrics', 'uci.configs', 'uci.changes', 'log.read' ];
 

@@ -150,15 +150,52 @@ func TestSystemStatusAndServiceListReturnDataAndKeepTheText(t *testing.T) {
 		t.Errorf("service_list: %s", b)
 	}
 
-	// doctor stays text, and carries an empty object so the result still fits the listed schema
-	res = callRaw(t, cs, "system_status", map[string]any{"mode": "doctor"})
-	if b, _ := json.Marshal(res.StructuredContent); string(b) != "{}" {
-		t.Errorf("doctor structured content = %s, want {}", b)
+	// ubus counts root and tmp in KiB, as the field names say (1.9.0 sent MiB under them)
+	var disk struct {
+		Overlay struct{ Total, Free int64 } `json:"overlay_kib"`
+		Tmp     struct{ Total, Free int64 } `json:"tmp_kib"`
+	}
+	b, _ = json.Marshal(callRaw(t, cs, "system_status", map[string]any{}).StructuredContent)
+	_ = json.Unmarshal(b, &disk)
+	if disk.Overlay.Total != 1024 || disk.Overlay.Free != 512 || disk.Tmp.Total != 2048 || disk.Tmp.Free != 1024 {
+		t.Errorf("disk sizes: %s", b)
+	}
+}
+
+// A client may show its model structuredContent alone (Claude Code does), so an answer that exists
+// only as text must be in there too, or the model sees {} and reads it as "nothing found".
+func TestEveryStructuredResultCarriesTheAnswer(t *testing.T) {
+	withFixtureRoot(t)
+	newFakeRouter(t)
+	cs := connectClient(t, testServer(t, grantAll()), "c")
+	checked := 0
+	for _, c := range goldenCalls {
+		if outputSchemas[c.tool] == nil {
+			continue
+		}
+		res := callRaw(t, cs, c.tool, c.args)
+		if res.IsError {
+			continue
+		}
+		checked++
+		b, _ := json.Marshal(res.StructuredContent)
+		if string(b) == "{}" || string(b) == "null" {
+			t.Errorf("%s %v: structuredContent is %s while the text says %q", c.tool, c.args, b, res.Content[0].(*mcp.TextContent).Text)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no golden call of a schema tool succeeded: the test checks nothing")
+	}
+	// the same text, masked and labelled, not a second rendering
+	res := callRaw(t, cs, "system_status", map[string]any{"mode": "doctor"})
+	got, _ := res.StructuredContent.(map[string]any)
+	if text := res.Content[0].(*mcp.TextContent).Text; got["text"] != text || !strings.Contains(text, "doctor: ") {
+		t.Errorf("doctor: structured %v, text %q", got, text)
 	}
 }
 
 // pkg_query installed and upgradable return a list in structuredContent as well; the other
-// actions are free text and stay text only.
+// actions are free text, carried as {"text": ...}.
 func TestPkgQueryListsReturnDataAndKeepTheText(t *testing.T) {
 	withFixtureRoot(t)
 	f := newFakeRouter(t)
@@ -175,8 +212,9 @@ func TestPkgQueryListsReturnDataAndKeepTheText(t *testing.T) {
 	}
 	b, _ := json.Marshal(res.StructuredContent)
 	wantAll(t, string(b), `"total":2`, `"name":"dnsmasq-full"`, `"version":"2.91-r1"`, `"name":"luci"`, `"upgradable_from":"luci-26.268.1-r2"`)
-	if res := callRaw(t, cs, "pkg_query", map[string]any{"action": "info", "package": "dnsmasq"}); func() bool { b, _ := json.Marshal(res.StructuredContent); return string(b) != "{}" }() {
-		t.Errorf("a free-text action returned data: %v", res.StructuredContent)
+	res = callRaw(t, cs, "pkg_query", map[string]any{"action": "info", "package": "dnsmasq"})
+	if got, _ := res.StructuredContent.(map[string]any); len(got) != 1 || got["text"] != res.Content[0].(*mcp.TextContent).Text {
+		t.Errorf("a free-text action must carry its text and nothing else: %v", res.StructuredContent)
 	}
 }
 

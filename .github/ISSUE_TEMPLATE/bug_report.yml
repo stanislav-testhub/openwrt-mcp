@@ -11,7 +11,7 @@ body:
     id: release
     attributes:
       label: OpenWrt release and target
-      placeholder: "OpenWrt 25.12.5, mediatek/filogic (from /etc/openwrt_release)"
+      placeholder: "OpenWrt 25.12.7, mediatek/filogic (from /etc/openwrt_release)"
     validations:
       required: true
   - type: input

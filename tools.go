@@ -437,10 +437,12 @@ func addTool[In any](s *Server, srv *mcp.Server, client, name, desc string, ann 
 			if derive := derivedStructured[name]; derive != nil && structured == nil {
 				structured = derive(body)
 			}
+			text := labelUntrusted(name, body)
 			if structured == nil && outputSchemas[name] != nil {
-				structured = map[string]any{} // a free-text mode: the spec still wants data that fits the listed schema
+				// A free-text mode. Some clients show the model structuredContent alone, so the text goes there too.
+				structured = map[string]any{"text": text}
 			}
-			res := textResult(labelUntrusted(name, body))
+			res := textResult(text)
 			if approvedNote != "" {
 				res.Content = append(res.Content, &mcp.TextContent{Text: approvedNote})
 			}
