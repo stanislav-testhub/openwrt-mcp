@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.2 -- add-on secrets masked, two adapters that never showed
 
 Security
 - **Add-on secrets that `uci_get` printed are masked.** A podkop proxy link, a netbird setup key, a passwall or
