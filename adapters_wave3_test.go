@@ -120,7 +120,7 @@ func TestDoctorFlagsAnExpiringCertificate(t *testing.T) {
 func TestWave3SecondBatch(t *testing.T) {
 	root := withFixtureRoot(t)
 	f := newFakeRouter(t)
-	addRC(f, "wifischedule", "vnstat", "hd-idle", "keepalived", "lldpd", "nlbwmon")
+	addRC(f, "wifi_schedule", "vnstat", "hd-idle", "keepalived", "lldpd", "nlbwmon")
 	writeFixture(t, root, "dev/sda", "")
 	f.on("uci -q show wifi_schedule", "wifi_schedule.global=global\nwifi_schedule.global.enabled='1'\nwifi_schedule.e1=entry\nwifi_schedule.e1.enabled='1'\nwifi_schedule.e1.daysofweek='Monday' 'Tuesday'\nwifi_schedule.e1.starttime='07:00'\nwifi_schedule.e1.stoptime='23:00'\n")
 	f.on("pidof vnstatd", "1\n")
@@ -134,7 +134,7 @@ func TestWave3SecondBatch(t *testing.T) {
 	f.on("pidof nlbwmon", "5\n")
 	f.on("uci -q show nlbwmon", "nlbwmon.@nlbwmon[0]=nlbwmon\n")
 	all := ""
-	for _, s := range []string{"wifischedule", "vnstat", "hd-idle", "keepalived", "lldpd", "nlbwmon"} {
+	for _, s := range []string{"wifi_schedule", "vnstat", "hd-idle", "keepalived", "lldpd", "nlbwmon"} {
 		all += body(t, s) + "\n"
 	}
 	mustNotContain(t, all, "canary")

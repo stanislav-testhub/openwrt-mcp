@@ -100,6 +100,11 @@ func validateChange(c UCIChange) error {
 		return invalid("bad option name %q", c.Option)
 	}
 	key := c.Config + "." + c.Section
+	for _, v := range append([]string{c.Value}, c.Values...) {
+		if holdsTheMask(v) {
+			return invalid("%s.%s: the value %s", key, c.Option, maskWriteBack)
+		}
+	}
 	switch c.op() {
 	case opCreate:
 		if c.Option != "" {

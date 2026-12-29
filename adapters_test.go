@@ -302,3 +302,25 @@ func TestDetailTextIsSanitisedOnItsWayOut(t *testing.T) {
 		t.Errorf("escape or bidi characters survived, or the name was lost (err=%v):\n%q", isErr, out)
 	}
 }
+
+// rpcd leaves a script out of `rc list` when its "running" check times out: qosify 2024.09.20 on
+// 25.12.7 waits 10 s for its daemon, so an installed, stopped qosify looked absent (found by the
+// CI rootfs check). The script on disk still says the add-on is there.
+func TestAnAdapterWhoseScriptRcListLeftOutIsStillFound(t *testing.T) {
+	root := withFixtureRoot(t)
+	writeFixture(t, root, "etc/openwrt_release", "DISTRIB_ID='OpenWrt'\n")
+	writeFixture(t, root, "etc/init.d/qosify", "#!/bin/sh /etc/rc.common\n")
+	writeFixture(t, root, "etc/rc.d/S19qosify", "")
+	f := newFakeRouter(t)
+	f.on("ubus call rc list", `{"dnsmasq":{"start":19,"enabled":true,"running":true}}`)
+	rc, err := rcList(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := rc["qosify"]; !ok || !e.Enabled || e.Running || e.Start != 19 {
+		t.Errorf("qosify: %+v found=%v", e, ok)
+	}
+	if _, ok := rc["pbr"]; ok {
+		t.Error("an add-on with no script was invented")
+	}
+}

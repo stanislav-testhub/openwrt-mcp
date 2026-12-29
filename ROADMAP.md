@@ -866,9 +866,14 @@ server's most-requested packages, and from issue activity in `openwrt/packages` 
 - **Done when.** The three 1.5 adapters run on it unchanged, a registry test checks every declared layer, and the
   catalog grows by the two parameters only (measured as in 3.11).
 
+**Status:** the layers are built as tables beside the adapters, not as one struct: `query` in `adapters.go`, verbs in
+`verbs.go`, secrets in `secrets.go`, findings in `findings_addons.go`, references and warnings in `refs.go` and
+`warnings.go`. Not built: a highest checked version per adapter (decided 2026-12-29: a parser that does not recognise
+output already says so, and a version ceiling would go stale with every feed update).
+
 ### 9.2 Fixture capture and scrubbing
 
-**Status (unreleased):** the scrubber, `make capture` with per-service manifests (banip, adblock, adblock-fast, mwan3) and the two hygiene tests are built. Adapters do not yet declare their commands themselves, so the manifests are kept by hand; no real capture has been taken, so every adapter state is still synthetic.
+**Status:** released in 1.7.0. The scrubber, `make capture` and the hygiene tests are built, with real captures in `testdata/captured/`. The command lists stay in `testdata/capture/*.cmds`, kept by hand (decided 2026-12-29: declaring them in every adapter buys little).
 
 - **Ships.** Adapters declare every command they run. `make capture SVC=<svc>` runs exactly those on a router and
   saves the outputs; a scrubber rewrites addresses, host names, MACs and secrets, and a test rejects fixtures that
@@ -878,9 +883,7 @@ server's most-requested packages, and from issue activity in `openwrt/packages` 
 
 ### 9.3 Wave 1 (v1.7): DNS, filtering and exposure
 
-**Status (unreleased):** the L1 status adapters for all ten add-ons are built and fixture-tested from upstream sources
-(`adapter_<svc>.go`, `adapters_wave1_test.go`); each carries its own warnings as lines of the detail. `query` is built for adblock-fast (domain) and banIP (IP). Doctor and audit findings exist for all ten. Still open in this
-wave: `query` for adblock, mwan3, pbr, verbs for ddns/pbr/UPnP, the exposure view, and a run on a real router. `net_diag action=dns_path` is built (see 9.4 status).
+**Status:** released in 1.7.0: adapters, `query` (adblock, adblock-fast, banIP, mwan3, pbr), verbs, doctor and audit findings, `dns_path` and the exposure view.
 
 - **Ships.** adblock, adblock-fast, banIP, https-dns-proxy, mwan3, pbr, ddns, UPnP (miniupnpd), sqm-scripts and ttyd.
   sqm and ttyd have the most measured installs of any service add-on. Examples:
@@ -894,7 +897,7 @@ wave: `query` for adblock, mwan3, pbr, verbs for ddns/pbr/UPnP, the exposure vie
 
 ### 9.4 Wave 2 (v1.8): resolvers, QoS, VPN and remote access
 
-**Status (unreleased):** unbound, stubby and smartdns L1 adapters, `net_diag action=dns_path` and `action=path` (neighbour, unmarked route, mark map with overlap warning, pbr hits) are built and fixture-tested. Also built: watchcat, openvpn, nextdns, qosify, travelmate, zerotier, netbird (L1). Findings built: sqm-qosify-both, unbound-port-clash, dns-two-blockers. Also built: strongSwan, cloudflared, frpc/frps, collectd, audit finding frps-open. Built since: `system_status history=` for collectd (7.5) and the `irq-one-cpu` finding. Also built: `dns-resolver-bypassed` and `watchcat-short-reboot`. The roadmap never listed further wave 2 findings, so none are left open; `net_diag action=path` now reads `nft -t list ruleset` and names the add-on behind each mark (mwan3, pbr, tailscale, podkop and the wave 4 tables) and warns on shared values, partly overlapping bits and whole-mark writes. mwan3 goes through iptables-nft, so only its mask is visible (checked on a real 25.12.6 VM, `testdata/captured/nft-marks`); tailscale and podkop forms were read off a real GL-MT6000 ruleset and rewritten by hand for the tests (no scrubbed capture). It now lists the mark-writing rules that catch the given client (address, destination and incoming interface evaluated, named sets asked with `nft get element`, chains reached by jump or goto take their callers' verdict); ports, protocols and connection state are not evaluated, and mwan3's marks stay hidden.
+**Status:** released in 1.7.0; `mark-clash` in the doctor since.
 
 - **Ships.** unbound, stubby, smartdns, nextdns, qosify, watchcat, travelmate, OpenVPN, ZeroTier, NetBird,
   strongSwan, cloudflared and frp; luci-app-statistics (collectd), which absorbs 7.5; an irqbalance doctor finding.
@@ -904,7 +907,7 @@ wave: `query` for adblock, mwan3, pbr, verbs for ddns/pbr/UPnP, the exposure vie
 
 ### 9.5 Wave 3 (v1.9): Wi-Fi, clients and the home server
 
-**Status (unreleased):** first batch built and fixture-tested: samba4, ksmbd, transmission, aria2, minidlna, mosquitto, tor, acme, nut-monitor, with findings smb-guest-writable, rpc-open, mosquitto-anonymous, acme-expiring. Second batch built: wifischedule, vnstat, hd-idle, keepalived, lldpd, nlbwmon (finding stats-db-in-ram). usteer, DAWN and openNDS are built (idle state only on a VM; see CHANGELOG). Extended `net_diag action=usage src=<client>` (per-protocol breakdown) is built and fixture-tested against nlbwmon's documented columns, not a real database. The five prompts (3.8) are built.
+**Status:** released in 1.7.0, prompts included.
 
 - **Ships.** usteer, DAWN, wifischedule, openNDS, nlbwmon (extending `net_diag action=usage`), vnStat, lldpd, Samba
   and ksmbd, Transmission, MiniDLNA, aria2, hd-idle, NUT, acme, Mosquitto, keepalived and Tor.
@@ -913,7 +916,7 @@ wave: `query` for adblock, mwan3, pbr, verbs for ddns/pbr/UPnP, the exposure vie
 
 ### 9.6 Wave 4 (best effort): proxy and circumvention stacks
 
-**Status (unreleased):** L1 status adapters for OpenClash, zapret, v2rayA, passwall, passwall2, nikki, youtubeUnblock and homeproxy are built (`adapter_wave4.go`), table-driven and fixture-tested. Checked 2026-11-05 against each project's default config and init scripts (not run): passwall2 has no `dns_mode` (now `remote_dns_protocol`) and nikki's nft table `nikki` is now read; youtubeUnblock was read from the `openwrt` branch of its repository (its chain lives in `inet fw4`, not a table of its own). `net_diag action=dns_path` names the process behind a dnsmasq upstream no add-on claims (read from /proc), so these stacks need no port table; they have no findings.
+**Status:** released in 1.7.0 and run from the projects' packages on the VMs (versions in the README).
 
 - **Ships.** Status-only adapters, in order of GitHub stars: OpenClash, zapret, v2rayA (official feed), passwall and
   passwall2, nikki, youtubeUnblock and homeproxy. They hold the most credentials and change the fastest: node links
@@ -922,7 +925,7 @@ wave: `query` for adblock, mwan3, pbr, verbs for ddns/pbr/UPnP, the exposure vie
 
 ### 9.7 Verified on a real router
 
-**Status (unreleased):** eight passes done (see CHANGELOG). Waves 1 to 3 ran against real packages on the 24.10.8 (opkg) and 25.12.6 (apk) x86 VMs, with running banIP, adblock, adblock-fast, pbr, ddns and UPnP states captured; the GL-MT6000 (25.12.6) answered read-only for podkop, tailscale, AdGuard Home, ttyd, samba4, collectd, nlbwmon, tor, transmission and lldpd, and the doctor and audit ran there. usteer and DAWN were seen with a peer (two VMs with hwsim radios), from the older host only. travelmate was associated on both VMs and its adapter now reads the runtime file. The ZeroTier states `OK` and `ACCESS_DENIED` were captured with a local controller, NetBird status from a connected container peer. Open: the NetBird package connected on OpenWrt (the 0.59.13 client failed to dial on the 24.10 VM), and the wave 4 proxies other than podkop. The README add-on table now names where each adapter was verified, with the add-on version for the ones seen on the 25.12.6 VM.
+**Status:** eight passes done (see CHANGELOG), the README table names where each adapter was seen, and CI reads the official-feed adapters in the 24.10.8 and 25.12.7 rootfs. Open, each waiting for hardware or an account: the NetBird package connected on OpenWrt, NUT with a UPS, usteer steering a client, traffic forwarded through pbr's second uplink.
 
 - **Ships.** Every official-feed add-on from waves 1 to 3 stays installed on the verification router (GL-MT6000, 1 GB
   RAM, 25.12). Each has a rig class:
@@ -939,7 +942,7 @@ wave: `query` for adblock, mwan3, pbr, verbs for ddns/pbr/UPnP, the exposure vie
 
 ### 9.8 Diagnostic tools
 
-**Status (unreleased):** `throughput` and `capture` are built and fixture-tested (filter allow-list, caps, packet-cap ending, missing binary, presets). Run through the stdio bridge on the 25.12.6 VM against real iperf3 (both directions to a server in a network namespace) and tcpdump 4.99 (summary, `port 53` and `tcp and port 5201` filters, the packet cap, a refused `tcp[13]` filter); that run showed DNS replies counted as "other", now fixed. Not seen: a capture on a wireless interface or a slow link. They are offered by name at call time, not hidden from the schema when the binary is absent.
+**Status:** released in 1.7.0. `throughput` and `capture` are built and fixture-tested (filter allow-list, caps, packet-cap ending, missing binary, presets). Run through the stdio bridge on the 25.12.6 VM against real iperf3 (both directions to a server in a network namespace) and tcpdump 4.99 (summary, `port 53` and `tcp and port 5201` filters, the packet cap, a refused `tcp[13]` filter); that run showed DNS replies counted as "other", now fixed. Not seen: a capture on a wireless interface or a slow link. They are offered by name at call time, not hidden from the schema when the binary is absent.
 
 - **Problem.** iperf3 and tcpdump are in the measured top 100 of every branch that has room for add-ons, and owners
   install them to answer "is it the Wi-Fi or the WAN" and "what is this device doing". Today the agent needs `exec`

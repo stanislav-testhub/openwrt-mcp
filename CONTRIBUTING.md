@@ -62,7 +62,10 @@ adapters are rows in a table, not tools.
 5. **Add findings** only for a state that is wrong whatever the operator intended. A finding is a
    `check*` function in `findings_addons.go` registered in `healthFindings` (`health.go`, the doctor) or in `auditFindings` (`securityaudit.go`), with a
    `findingHints` entry that names the tool to call next. Add the README row and a CHANGELOG line.
-6. **Wire the shared views** if the add-on listens for DNS (`dnsOwners` in `netpath.go`), marks packets
+6. **Name its secrets.** `uci_get` prints the add-on's config, so an option that holds a credential under a name
+   `isSecretOption` does not know goes into `configSecrets` (`secrets.go`), with a line in `secrets_addons_test.go`.
+   For an official-feed package, add `package:service` to `realtarget_addons.sh`, so CI reads the adapter against it.
+7. **Wire the shared views** if the add-on listens for DNS (`dnsOwners` in `netpath.go`), marks packets
    (`markowners.go`) or opens a port (`securityexposure_auth.go`). Otherwise `dns_path` still names the
    process behind an unclaimed local port, and the exposure view lists it without a login note.
 

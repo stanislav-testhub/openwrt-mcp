@@ -135,6 +135,9 @@ func (in managedFileIn) validate() error {
 			return invalid("%s takes kind (and name for dnsmasq) only", in.Action)
 		}
 	case "write":
+		if holdsTheMask(in.Content) {
+			return invalid("content %s", maskWriteBack)
+		}
 		if in.ID != "" {
 			return invalid("id belongs to diff and restore")
 		}
@@ -404,13 +407,13 @@ func validateSysupgradeConf(_ context.Context, _, content string) error {
 var reFileSecret = lazyRegexp(`(?i)([A-Za-z0-9_.-]*(?:pass|secret|token|psk|key)[A-Za-z0-9_.-]*)(=|\s+)([^\s'"]+|'[^']*'|"[^"]*")`)
 
 func maskFileText(s string) string {
-	return reFileSecret.ReplaceAllStringFunc(s, func(m string) string {
+	return maskURLSecrets(reFileSecret.ReplaceAllStringFunc(s, func(m string) string {
 		sub := reFileSecret.FindStringSubmatch(m)
 		if sub[3] == "" || sub[2] != "=" && !strings.HasPrefix(sub[1], "-") {
 			return m
 		}
 		return sub[1] + sub[2] + redacted
-	})
+	}))
 }
 
 // ---------------------------------------------------------------- the tool

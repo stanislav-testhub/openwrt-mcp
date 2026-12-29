@@ -160,6 +160,7 @@ func healthFindings(ctx context.Context) *findingsRun {
 		{"pbr", checkPBRErrors},
 		{"stats-db", checkStatsDBInRAM},
 		{"irqbalance", checkIRQBalance},
+		{"mark-clash", checkMarkClash},
 	})
 }
 

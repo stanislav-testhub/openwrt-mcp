@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+Security
+- **Add-on secrets that `uci_get` printed are masked.** A podkop proxy link, a netbird setup key, a passwall or
+  homeproxy node uuid, subscription addresses and a ddns update URL came out in clear to any client holding `uci_get`,
+  `@readonly` included: the masker knew secrets by option name only. It now also knows the add-ons' own names (some of
+  them per config, so a filesystem uuid in `fstab` stays readable) and masks credentials inside URLs and share links in
+  every masked tool, the audit log and `managed_file`. Since a value can now be partly masked, `uci_apply` and
+  `managed_file write` refuse a value holding `<redacted>`.
+
+Fixed
+- **The wifischedule adapter never appeared.** It was keyed `wifischedule`; the package's init script is
+  `wifi_schedule`. The README had it as seen on the VMs; its tests used the same wrong name.
+- **A stopped qosify was invisible on 25.12.7.** Its `running` check waits 10 s for the daemon, so rpcd leaves it out
+  of `rc list`. An add-on with an adapter whose init script is on disk but not in that list is now listed as stopped.
+
+Added
+- `net_diag action=dns_path target=<domain>` asks each resolver on the router for that name and shows where it was
+  sinkholed. Servers elsewhere are not asked.
+- Verbs `acme renew` (routine, so `@operator` covers it) and `opennds deauth arg=<MAC or IPv4>` (disruptive). Neither
+  was run against a live certificate or portal client: acme's was read from its init script, openNDS's from `ndsctl.c`.
+- Doctor finding `mark-clash`: two routing add-ons write the same packet mark, or bits that can collide. A whole-mark
+  write alone, which a working podkop does, is not reported.
+- CI reads every official-feed add-on adapter in the 24.10.8 and 25.12.7 rootfs (`realtarget_addons.sh`), which is
+  what found the two fixes above.
+
 ## 1.9.1 -- fewer questions, per-call approval, security fixes
 
 **Security release: update from 1.9.0 or older.** The LuCI page could run script that an MCP client put into a request (see *Security*). It also changes behaviour, so read the *Behaviour* lines under *Changed* first; in short: some grants that `*`, `<config>.*` and `@operator` used to give now have to name the option, a policy file that does not load grants nothing, and a newly connected client may make small changes. Existing clients keep their policies.

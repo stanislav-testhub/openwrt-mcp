@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,7 +21,7 @@ import (
 type adapterVerb struct {
 	service, name string
 	disruptive    bool
-	arg           string // "" (none), "ip", "iface" or "mapping"
+	arg           string // "" (none), "ip", "iface", "mapping" or "client" (a MAC or IPv4 address)
 	run           func(ctx context.Context, arg string) (string, error)
 }
 
@@ -41,6 +42,7 @@ func banipRefresh(ctx context.Context, _ string) (string, error) {
 }
 
 var adapterVerbs = []adapterVerb{
+	{"acme", "renew", false, "", initScript("acme", "renew")}, // runs in the background
 	{"adblock", "refresh", false, "", initScript("adblock", "reload")},
 	{"adblock", "suspend", true, "", initScript("adblock", "suspend")},
 	{"adblock", "resume", true, "", initScript("adblock", "resume")},
@@ -53,6 +55,7 @@ var adapterVerbs = []adapterVerb{
 	{"miniupnpd", "unmap", false, "mapping", upnpUnmap},
 	{"mwan3", "ifup", true, "iface", mwan3Link("ifup")},
 	{"mwan3", "ifdown", true, "iface", mwan3Link("ifdown")},
+	{"opennds", "deauth", true, "client", openNDSDeauth},
 }
 
 func verbFor(service, name string) (adapterVerb, bool) {
@@ -105,6 +108,14 @@ func runVerb(ctx context.Context, v adapterVerb, arg string) (string, string, er
 			return "", "", invalid("arg: %v", err)
 		}
 		arg = clean
+	case "client":
+		if mac, err := net.ParseMAC(arg); err == nil && len(mac) == 6 {
+			arg = mac.String()
+		} else if ip := net.ParseIP(arg); ip != nil && ip.To4() != nil {
+			arg = ip.String()
+		} else {
+			return "", "", invalid("arg must be the client's MAC or IPv4 address")
+		}
 	case "iface":
 		if !uciName.MatchString(arg) {
 			return "", "", invalid("arg must be an interface name as mwan3 knows it")
@@ -186,6 +197,19 @@ func ddnsUpdate(ctx context.Context, _ string) (string, error) {
 		return out, err
 	}
 	return "updaters restarted for " + strings.Join(names, ", ") + "; each sends its address within a few seconds. Providers may refuse an update that changes nothing, so do not repeat it in a loop.", nil
+}
+
+// openNDSDeauth ends one portal client's session. ndsctl prints "Client <x> deauthenticated." or
+// "Client <x> not found." (read in openNDS's ndsctl.c), so only the first counts as done.
+func openNDSDeauth(ctx context.Context, client string) (string, error) {
+	out, err := run(ctx, defaultCmdTimeout, "ndsctl", "deauth", client)
+	if err != nil {
+		return out, err
+	}
+	if !strings.Contains(out, "deauthenticated") {
+		return "", fmt.Errorf("openNDS did not end a session: %s", clip(strings.TrimSpace(out), 120))
+	}
+	return out, nil
 }
 
 // cleanMapping turns "tcp:8080" into "TCP:8080": a protocol and an external port, as the lease file keys them.

@@ -16,6 +16,9 @@ import (
 //	\toption key 'v'  /  list key v  uci export, config files, unified-diff lines
 //	{"key": "v"}                     ubus replies
 //
+// secrets.go adds the options that are secret in one config only, and the credentials inside
+// URLs and proxy links.
+//
 // Anything whose option name is secret (the same rule as the audit log: isSecretOption) keeps
 // its shape and loses its value. An empty value is left alone: it says "no password set",
 // which is worth knowing and hides nothing.
@@ -71,15 +74,15 @@ func maskForTool(tool string, in any, out string, extra []string, enabled bool) 
 	}
 	switch maskedTools[tool] {
 	case maskUCI:
-		return maskUCIText(out, extra)
+		return maskUCITextIn(out, extra, configOfInput(in))
 	case maskJSONReply:
-		valuesSecret := false
+		valuesSecret, config := false, configOfInput(in)
 		if u, ok := in.(ubusCallIn); ok {
 			if o, ok := u.Args["option"].(string); ok {
-				valuesSecret = secretOptionNamed(o, extra)
+				valuesSecret = secretIn(config, o, extra)
 			}
 		}
-		return maskJSONWith(out, extra, valuesSecret)
+		return maskJSONWith(out, extra, config, valuesSecret)
 	}
 	return out
 }
@@ -117,10 +120,14 @@ const maskedValue = "'" + redacted + "'"
 // name in a uci.changes tuple, or a command-line flag.
 var reOptionOrFlag = lazyRegexp(`^-{0,2}[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`)
 
-// maskUCIText masks the value of every secret option in s, whatever else s contains.
-func maskUCIText(s string, extra []string) string {
+// maskUCIText masks the value of every secret option in s, whatever else s contains, and the
+// credentials in its URLs.
+func maskUCIText(s string, extra []string) string { return maskUCITextIn(s, extra, "") }
+
+// maskUCITextIn is maskUCIText for text that belongs to a known config.
+func maskUCITextIn(s string, extra []string, config string) string {
 	if !strings.ContainsAny(s, "=") && !strings.Contains(s, "option") && !strings.Contains(s, "list") {
-		return s
+		return maskURLSecrets(s)
 	}
 	lines := strings.Split(s, "\n")
 	changed := false
@@ -129,14 +136,15 @@ func maskUCIText(s string, extra []string) string {
 		if strings.HasSuffix(l, "\r") {
 			l, cr = l[:len(l)-1], "\r"
 		}
-		if m := maskUCILine(l, extra); m != l {
+		config = configNamedBy(l, config)
+		if m := maskUCILine(l, extra, config); m != l {
 			lines[i], changed = m+cr, true
 		}
 	}
 	if !changed {
-		return s
+		return maskURLSecrets(s)
 	}
-	return strings.Join(lines, "\n")
+	return maskURLSecrets(strings.Join(lines, "\n"))
 }
 
 func emptyUCIValue(v string) bool {
@@ -144,10 +152,10 @@ func emptyUCIValue(v string) bool {
 	return v == "" || v == "''" || v == `""`
 }
 
-func maskUCILine(l string, extra []string) string {
+func maskUCILine(l string, extra []string, config string) string {
 	if m := reUCIDecl.FindStringSubmatch(l); m != nil {
 		name := strings.Trim(m[2], `'"`)
-		if secretOptionNamed(name, extra) && !emptyUCIValue(m[4]) {
+		if secretIn(config, name, extra) && !emptyUCIValue(m[4]) {
 			return m[1] + m[2] + m[3] + maskedValue
 		}
 		return l
@@ -160,8 +168,9 @@ func maskUCILine(l string, extra []string) string {
 		}
 		path := l[loc[2]:loc[3]]
 		opt := path[strings.LastIndex(path, ".")+1:]
+		cfg, _, _ := strings.Cut(strings.TrimLeft(path, "-+"), ".")
 		valStart := loc[1]
-		if !secretOptionNamed(opt, extra) || emptyUCIValue(l[valStart:]) {
+		if !secretIn(cfg, opt, extra) || emptyUCIValue(l[valStart:]) {
 			continue
 		}
 		end := len(l) // a line that starts with the path owns the rest of it, however odd
@@ -211,7 +220,7 @@ func uciValueEnd(s string) int {
 
 // ---------------------------------------------------------------- JSON
 
-func maskJSON(s string, extra []string) string { return maskJSONWith(s, extra, false) }
+func maskJSON(s string, extra []string) string { return maskJSONWith(s, extra, "", false) }
 
 // maskJSONWith masks a JSON reply. valuesSecret says the request asked for a secret option, so
 // every "value" and "values" is secret even though nothing in the reply names the option.
@@ -219,15 +228,15 @@ func maskJSON(s string, extra []string) string { return maskJSONWith(s, extra, f
 // Text that does not parse as JSON (ubus error text) gets the UCI treatment. Text after the
 // JSON value (the pruning notice) is kept, and treated the same way. A reply with nothing to
 // mask is returned byte for byte, so the common case is exactly what ubus printed.
-func maskJSONWith(s string, extra []string, valuesSecret bool) string {
+func maskJSONWith(s string, extra []string, config string, valuesSecret bool) string {
 	dec := json.NewDecoder(strings.NewReader(s))
 	dec.UseNumber()
 	var v any
 	if err := dec.Decode(&v); err != nil {
-		return maskUCIText(s, extra)
+		return maskUCITextIn(s, extra, config)
 	}
 	tail := s[dec.InputOffset():]
-	m := &jsonMasker{extra: extra, valuesSecret: valuesSecret}
+	m := &jsonMasker{extra: extra, config: config, valuesSecret: valuesSecret}
 	v = m.walk(v)
 	maskedTail := maskUCIText(tail, extra)
 	if m.n == 0 {
@@ -249,6 +258,7 @@ func maskJSONWith(s string, extra []string, valuesSecret bool) string {
 
 type jsonMasker struct {
 	extra        []string
+	config       string // the UCI config the value being walked belongs to, "" if unknown
 	valuesSecret bool
 	n            int
 }
@@ -269,9 +279,19 @@ func (m *jsonMasker) hide(v any) (any, bool) {
 func (m *jsonMasker) walk(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
-		sibling := valueIsSecret(t, m.valuesSecret, func(n string) bool { return secretOptionNamed(n, m.extra) })
+		outer := m.config
+		defer func() { m.config = outer }()
+		if c, ok := t["config"].(string); ok {
+			m.config = c
+		}
+		inner := m.config
+		sibling := valueIsSecret(t, m.valuesSecret, func(n string) bool { return secretIn(inner, n, m.extra) })
 		for k, e := range t {
-			if secretOptionNamed(k, m.extra) || (sibling && (k == "value" || k == "values")) {
+			m.config = inner
+			if _, ok := configSecrets[k]; ok {
+				m.config = k // a reply keyed by config, as uci changes is
+			}
+			if secretIn(inner, k, m.extra) || (sibling && (k == "value" || k == "values")) {
 				if hidden, ok := m.hide(e); ok {
 					t[k] = hidden
 					continue
@@ -296,19 +316,19 @@ func (m *jsonMasker) walk(v any) any {
 				}
 			}
 			if isStr && strings.HasPrefix(str, "-") && strings.Contains(str, "=") {
-				if flag, _, _ := strings.Cut(str, "="); secretOptionNamed(strings.TrimLeft(flag, "-"), m.extra) {
+				if flag, _, _ := strings.Cut(str, "="); secretIn(m.config, strings.TrimLeft(flag, "-"), m.extra) {
 					m.n++
 					t[i] = flag + "=" + redacted
 					after = false
 					continue
 				}
 			}
-			after = isStr && reOptionOrFlag.MatchString(str) && secretOptionNamed(strings.TrimLeft(str, "-"), m.extra)
+			after = isStr && reOptionOrFlag.MatchString(str) && secretIn(m.config, strings.TrimLeft(str, "-"), m.extra)
 			t[i] = m.walk(e)
 		}
 		return t
 	case string:
-		if masked := maskUCIText(t, m.extra); masked != t {
+		if masked := maskUCITextIn(t, m.extra, m.config); masked != t {
 			m.n++
 			return masked
 		}

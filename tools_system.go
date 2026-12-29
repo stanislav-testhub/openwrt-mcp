@@ -329,13 +329,40 @@ type rcEntry struct {
 func rcList(ctx context.Context) (map[string]rcEntry, error) {
 	var m map[string]rcEntry
 	err := runJSON(ctx, &m, "ubus", "call", "rc", "list")
+	if err == nil {
+		addUnlisted(m)
+	}
 	return m, err
+}
+
+// addUnlisted adds the add-ons whose init script is on disk but not in rpcd's list. rpcd leaves a
+// script out when its "running" check times out (qosify 2024.09.20 on 25.12.7 waits 10 s for a
+// stopped daemon), so the add-on would look absent. It is listed as not running: that check only
+// hangs when it is not.
+func addUnlisted(m map[string]rcEntry) {
+	if _, err := os.Stat(sysPath("/etc/openwrt_release")); err != nil || m == nil {
+		return
+	}
+	for _, a := range adapters {
+		if _, ok := m[a.service]; ok {
+			continue
+		}
+		if _, err := os.Stat(sysPath("/etc/init.d/" + a.service)); err != nil {
+			continue
+		}
+		var e rcEntry
+		if links, _ := filepath.Glob(sysPath("/etc/rc.d/S[0-9][0-9]" + a.service)); len(links) > 0 {
+			e.Enabled = true
+			e.Start, _ = strconv.Atoi(filepath.Base(links[0])[1:3])
+		}
+		m[a.service] = e
+	}
 }
 
 type serviceListIn struct {
 	Filter string `json:"filter,omitempty" jsonschema:"only services whose name contains this"`
 	Detail string `json:"detail,omitempty" jsonschema:"add-on init script name (the list names those installed): its status. Overrides filter"`
-	Query  string `json:"query,omitempty" jsonschema:"with detail: look one domain or IP up (adblock-fast, banip)"`
+	Query  string `json:"query,omitempty" jsonschema:"with detail: domain (adblock*) or IP (banip, mwan3, pbr) to look up"`
 }
 
 // serviceListScope is empty for a list and "<service>.detail" for an add-on's status, which
@@ -663,7 +690,7 @@ func execTool(ctx context.Context, in execIn) (string, string, error) {
 type netDiagIn struct {
 	Action string `json:"action" jsonschema:"ping | traceroute | nslookup | route | rule | neigh | wifi_survey | traffic | usage | dns_path | path | throughput | bufferbloat | capture"`
 	Src    string `json:"src,omitempty" jsonschema:"path, usage: client IP or MAC"`
-	Target string `json:"target,omitempty" jsonschema:"host name or IP for ping/traceroute/nslookup; destination IP for path; radio device for wifi_survey; interface for traffic and capture; iperf3 server for throughput and bufferbloat; period date for usage"`
+	Target string `json:"target,omitempty" jsonschema:"host or IP for ping/traceroute/nslookup; destination IP for path; domain for dns_path; radio for wifi_survey; interface for traffic/capture; iperf3 server for throughput/bufferbloat; date for usage"`
 	Iface  string `json:"iface,omitempty" jsonschema:"source interface/device for ping/traceroute, e.g. 'br-WAN' or 'wg0' -- useful with several uplinks"`
 	Count  int    `json:"count,omitempty" jsonschema:"ping count (default 4, max 10); seconds for traffic (3, max 10), throughput per direction (3, max 5), bufferbloat per direction (5, max 10), capture (5, max 10)"`
 	Filter string `json:"filter,omitempty" jsonschema:"capture: BPF words only (host, port, tcp, and, ...)"`
@@ -696,7 +723,7 @@ func netDiag(ctx context.Context, in netDiagIn) (string, string, error) {
 		}
 		return nlbwUsage(ctx, in.Target)
 	case "dns_path":
-		return dnsPath(ctx)
+		return dnsPath(ctx, in.Target)
 	case "path":
 		return pathDiag(ctx, in)
 	case "throughput":

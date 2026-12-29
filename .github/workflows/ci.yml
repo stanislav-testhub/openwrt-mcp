@@ -93,6 +93,9 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/w" -e REALTARGET_PKG=${{ matrix.pkg }} openwrt/rootfs:${{ matrix.tag }} \
             sh -c 'mkdir -p /var/lock /var/run /var/state && exec /w/realtarget.test -test.v -test.run ^TestReal -test.timeout 10m'
+      # ROADMAP 9.7: the add-on adapters against the real packages of this release.
+      - name: read every add-on adapter in the ${{ matrix.tag }} rootfs
+        run: docker run --rm -v "$PWD:/w" openwrt/rootfs:${{ matrix.tag }} sh /w/realtarget_addons.sh
       # ROADMAP 10.1: VmRSS, VmHWM and RssAnon of the idle daemon, of one bridge and of the daemon
       # after the golden calls, in the same rootfs. The numbers go to the job summary, which is
       # what the README footprint table is regenerated from.

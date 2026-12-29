@@ -117,7 +117,7 @@ var adapters = []adapter{
 	{service: "v2raya", read: wave4["v2raya"].read},
 	{service: "vnstat", read: readVnstat},
 	{service: "watchcat", read: readWatchcat},
-	{service: "wifischedule", read: readWifiSchedule},
+	{service: "wifi_schedule", read: readWifiSchedule},
 	{service: "youtubeUnblock", read: wave4["youtubeUnblock"].read},
 	{service: "zapret", read: wave4["zapret"].read},
 	{service: "zerotier", read: readZeroTier},

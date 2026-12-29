@@ -12,14 +12,27 @@ import (
 // Run on a router (or a VM) that has the add-ons installed: every adapter whose init script exists
 // answers for itself, and the test prints what it said so a person can read it against the
 // package. It fails only when an adapter panics or returns nothing. ADDON_QUERY="svc=value,..."
-// also runs queries.
+// also runs queries. ADDON_EXPECT="svc svc ..." fails the test if one of them is not found, which is
+// what CI uses (realtarget_addons.sh): without it a missing add-on is silently skipped.
 //
 //	go test -c -tags realtarget -o realtarget.test . && scp realtarget.test router: && ssh router ./realtarget.test -test.v -test.run RealAddon
 func TestRealAddonAdaptersAnswerOnThisRouter(t *testing.T) {
 	ctx := context.Background()
+	expect := strings.Fields(os.Getenv("ADDON_EXPECT"))
 	rc, err := rcList(ctx)
 	if err != nil {
+		if len(expect) > 0 {
+			t.Fatalf("no rc list here: %v", err)
+		}
 		t.Skipf("no rc list here: %v", err)
+	}
+	for _, svc := range expect {
+		if _, ok := rc[svc]; !ok {
+			t.Errorf("%s: expected, but there is no init script", svc)
+		}
+		if _, ok := adapterFor(svc); !ok {
+			t.Errorf("%s: expected, but has no adapter", svc)
+		}
 	}
 	n := 0
 	for _, a := range adapters {

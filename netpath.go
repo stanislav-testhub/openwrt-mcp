@@ -6,6 +6,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // net_diag action=dns_path and action=path: the two questions the add-on adapters answer one
@@ -54,7 +55,62 @@ func dnsOwners(ctx context.Context, rc map[string]rcEntry) map[string]string {
 	return owners
 }
 
-func dnsPath(ctx context.Context) (string, string, error) {
+// dnsAnswer asks one resolver on the router for name, with BusyBox nslookup. It exits 1 when either
+// address family fails, so the text is read, not the status. Only parsed addresses are repeated.
+func dnsAnswer(ctx context.Context, name, server string) string {
+	out, _ := run(ctx, 8*time.Second, "nslookup", name, server)
+	var addrs []string
+	named, sinkhole := false, true
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "Name:") {
+			named = true
+		} else if a, ok := strings.CutPrefix(l, "Address:"); ok && named {
+			if ip := net.ParseIP(strings.TrimSpace(a)); ip != nil {
+				sinkhole = sinkhole && ip.IsUnspecified()
+				if len(addrs) < 4 {
+					addrs = append(addrs, ip.String())
+				}
+			}
+		}
+	}
+	switch {
+	case len(addrs) > 0 && sinkhole:
+		return addrs[0] + ", which is how a blocker answers"
+	case len(addrs) > 0:
+		return strings.Join(addrs, ", ")
+	case strings.Contains(out, "NXDOMAIN"):
+		return "no such name"
+	}
+	return "no answer"
+}
+
+// followName asks each hop on the router itself for name: what clients get, then every resolver
+// dnsmasq forwards to on the loopback. Servers elsewhere are not asked, so that looking a name up
+// shows it to nobody new.
+func followName(ctx context.Context, name string, servers []string) []string {
+	ask := func(label, server string) string {
+		return "  " + name + " at " + label + ": " + dnsAnswer(ctx, name, server)
+	}
+	lines := []string{"following " + name + ":", ask("port 53, what clients get", "127.0.0.1:53")}
+	for _, s := range servers {
+		host, port, ok := strings.Cut(s, "#")
+		if !ok || port == "53" || (host != "127.0.0.1" && host != "::1") || len(lines) > 5 {
+			continue
+		}
+		at := net.JoinHostPort(host, port)
+		lines = append(lines, ask(at, at))
+	}
+	return lines
+}
+
+func dnsPath(ctx context.Context, name string) (string, string, error) {
+	if name != "" {
+		clean, err := cleanQuery("domain", name)
+		if err != nil {
+			return "", "", invalid("target: %v", err)
+		}
+		name = clean
+	}
 	rc, err := rcList(ctx)
 	if err != nil {
 		return "", "", err
@@ -103,6 +159,9 @@ func dnsPath(ctx context.Context) (string, string, error) {
 	}
 	if front != "dnsmasq" && rc["adguardhome"].Enabled {
 		lines = append(lines, "WARNING: "+front+" and adguardhome both want port 53")
+	}
+	if name != "" {
+		lines = append(lines, followName(ctx, name, servers)...)
 	}
 	return strings.Join(lines, "\n"), "dns path", nil
 }

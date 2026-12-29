@@ -30,6 +30,9 @@ var (
 	reMarkExact  = lazyRegexp(`\bmeta mark (0x[0-9a-fA-F]+)(?:\s|$)`)
 )
 
+// markingAddOns are the names markOwner can give.
+var markingAddOns = []string{"mwan3", "pbr", "tailscale", "podkop", "passwall", "passwall2", "nikki", "zapret", "youtubeUnblock", "homeproxy", "openclash"}
+
 // markOwner attributes a rule to an add-on from its table and chain names; "" means not a
 // routing add-on (fw4 itself, banIP, flow offloading).
 func markOwner(table, chain string) string {
@@ -137,10 +140,23 @@ func (u *markUse) describe() string {
 	return s
 }
 
-// markConflicts: two add-ons writing the same value, bits that only partly overlap, and a
-// whole-mark write beside another add-on. Identical masks with different values are fine and
-// are not reported.
+// markConflicts is markClashes plus the note about a whole-mark write beside another add-on,
+// which a working setup can have (podkop does it beside tailscale).
 func markConflicts(us []*markUse) []string {
+	w := markClashes(us)
+	if len(us) > 1 {
+		for _, u := range us {
+			if u.whole {
+				w = append(w, u.owner+" sets the whole mark, which can wipe the bits another add-on set earlier in the packet's path (check the hook order if both see the same traffic)")
+			}
+		}
+	}
+	return w
+}
+
+// markClashes: two add-ons writing the same value, or bits that only partly overlap and can
+// collide. Identical masks with different values are fine and are not reported.
+func markClashes(us []*markUse) []string {
 	var w []string
 	for i := range us {
 		for j := i + 1; j < len(us); j++ {
@@ -160,13 +176,6 @@ func markConflicts(us []*markUse) []string {
 				w = append(w, fmt.Sprintf("%s and %s both write mark %s", a.owner, b.owner, strings.Join(same, ", ")))
 			case a.bits != b.bits && mayCollide(a, b):
 				w = append(w, fmt.Sprintf("%s (0x%x) and %s (0x%x) share bits 0x%x without sharing a mask", a.owner, a.bits, b.owner, b.bits, a.bits&b.bits))
-			}
-		}
-	}
-	if len(us) > 1 {
-		for _, u := range us {
-			if u.whole {
-				w = append(w, u.owner+" sets the whole mark, which can wipe the bits another add-on set earlier in the packet's path (check the hook order if both see the same traffic)")
 			}
 		}
 	}

@@ -1,6 +1,6 @@
 # Design note: add-on coverage (v1.7 to v1.9)
 
-Status: proposal. Roadmap entry: [Milestone 9](../ROADMAP.md#milestone-9-add-on-coverage-v17-to-v19).
+Status: built and released in 1.7.0 to 1.9.1, with the leftovers below. Roadmap entry: [Milestone 9](../ROADMAP.md#milestone-9-add-on-coverage-v17-to-v19).
 
 ## Why
 
@@ -343,6 +343,20 @@ rig.
 - `health.go`, `securityaudit.go` (adapter findings), `diag.go` / `tools_net.go` (DNS path, traffic path, mark map).
 - `prompts.go` (scenario prompts), `testdata/addons/<svc>/` (fixtures), `Makefile` (capture), `realtarget_test.go`.
 - `README.md` add-on table, `CONTRIBUTING.md`, `CHANGELOG.md`.
+
+## Left out on purpose (2026-12-29)
+
+| Planned above | Instead |
+|---|---|
+| `travelmate rescan` | `service_control action=reload`: the package's `scan` only lists networks |
+| `query` for unbound (domain) | `net_diag action=dns_path target=<domain>` |
+| `query` for nlbwmon (mac) | `net_diag action=usage src=<client>` |
+| `query` for lldpd (port) | the status already lists every port |
+| `query` for usteer and DAWN (mac) | no steering setup with clients to check the output against; `network_clients` shows them |
+| `adapter` as one struct with every layer, `reads`, `minVer` | tables beside the adapters (ROADMAP 9.1) |
+
+Of the L5 findings in the wave tables only those registered in `health.go` and `securityaudit.go` exist. The others
+(for example lists not refreshed in 7 days, a UPS on battery, a keepalived split brain) are added when someone needs one.
 
 ## Open questions
 

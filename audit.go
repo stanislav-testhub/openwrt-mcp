@@ -29,7 +29,8 @@ const redacted = "<redacted>"
 // reSecretOption matches UCI option names that hold a secret without saying so in a way
 // isSecretKey can see: wireless `key` (and WEP's key1..key4). A bare "key" is not in
 // secretKeySubstrings because keyId or publicKey are identifiers; here the context is known.
-var reSecretOption = lazyRegexp(`(?i)^key[0-9]*$`)
+// The rest are add-on options that hold a credential under any config (see also configSecrets).
+var reSecretOption = lazyRegexp(`(?i)^(key[0-9]*|setup_?key|auth_?key|quic_key|auth_pass|auth_str|proxy_string|outbound_json|[a-z0-9_]*proxy_links|urltest_fallback_links)$`)
 
 // isSecretOption is the one rule for "does this option or key hold a secret". The audit log and
 // the output masker both call it, so they cannot drift apart.

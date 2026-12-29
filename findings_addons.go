@@ -306,6 +306,34 @@ func checkDNSBlockers(sn *snapshot) ([]finding, error) {
 }
 
 func init() {
+	findingHints["mark-clash"] = findingHint{"net_diag action=path shows which add-on writes which mark; give one of them another mark or mask with uci_apply (dry_run first)", ""}
+}
+
+// checkMarkClash reads the ruleset itself: what counts is what the add-ons really wrote into it.
+func checkMarkClash(sn *snapshot) ([]finding, error) {
+	n := 0
+	for _, a := range markingAddOns {
+		if addonInstalled(a) {
+			n++
+		}
+	}
+	if n < 2 {
+		return nil, nil // one add-on cannot collide with itself
+	}
+	out, err := run(sn.ctx, defaultCmdTimeout, "nft", "-t", "list", "ruleset")
+	if err != nil {
+		return nil, err
+	}
+	clashes := markClashes(parseMarkOwners(out))
+	if len(clashes) == 0 {
+		return nil, nil
+	}
+	return []finding{newFinding("mark-clash", sevMedium,
+		"two routing add-ons use the same packet mark bits, so each can catch the other's traffic",
+		strings.Join(clashes, "; "))}, nil
+}
+
+func init() {
 	findingHints["frps-open"] = findingHint{"service_list detail=frps shows the token and dashboard state; set a token with uci_apply (dry_run first) or stop frps", docSecure}
 }
 
